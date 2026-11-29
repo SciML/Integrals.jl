@@ -1,7 +1,7 @@
 
 module IntegralsGaussTuranExt
 using Integrals
-using LinearAlgebra: ColumnNorm, qr
+using LinearAlgebra: ColumnNorm, qr!
 if isdefined(Base, :get_extension)
     using ADTypes: AutoForwardDiff
     import ForwardDiff
@@ -128,7 +128,15 @@ function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
         end
     end
 
-    factorization = qr(M, ColumnNorm())
+    # Column scaling is a change of variables in the weight solve. Use primal
+    # magnitudes so the scaling itself does not enter the derivatives.
+    column_scales = map(eachcol(M)) do column
+        scale = maximum(x -> abs(primal_value(x)), column)
+        isfinite(scale) && scale > 0 ||
+            error("GaussTuran construction failed: moment matrix is rank deficient")
+        return scale
+    end
+    factorization = qr!(M ./ transpose(column_scales), ColumnNorm())
     R = factorization.R
     rank_tol = max(size(M)...) * eps(T) * abs(primal_value(R[1, 1]))
     full_rank = all(1:N) do j
@@ -136,7 +144,7 @@ function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
         isfinite(pivot) && pivot > rank_tol
     end
     full_rank || error("GaussTuran construction failed: moment matrix is rank deficient")
-    A .= factorization \ rhs
+    A .= (factorization \ rhs) ./ column_scales
     return sum(abs2, M * A - rhs)
 end
 
@@ -255,7 +263,9 @@ Before fitting, divide each equation by a fixed scale estimated from one QuadGK 
 of `abs(w(x) * f(x, j))`. If that estimate is zero, use a panel of `abs(f(x, j))`
 instead. Each scale must be positive and finite.
 At each trial set of nodes, fit A by least squares over all the normalized moment
-equations using column-pivoted QR. The matrix must have full column rank. The loss is
+equations using column-pivoted QR on a column-equilibrated matrix. The weights are
+rescaled for the original columns. The equilibrated matrix must have full column rank.
+The loss is
 
 loss(X) = ||M(X) * A - b||₂².
 
@@ -288,7 +298,7 @@ node. The initial spacings must exceed ε so the optimizer starts in the interio
   - `w`: the integrand weighting function, must have signature w(x::Number)::Number. Defaults to `w(x) = 1`.
   - `ε`: The minimum spacing between nodes and from the endpoints. Must be positive
     and less than `(b - a) / (n + 1)`. Defaults to `1e-3 * (b - a) / (n + 1)`.
-  - `X₀`: The initial guess for the nodes. Defaults to uniformly distributed over (a, b).
+  - `X₀`: An iterable of `n` initial nodes. Defaults to uniformly distributed over (a, b).
   - `integration_kwargs`: Overrides the normalized moment tolerances `abstol = eps(T)`
     and `reltol = sqrt(eps(T))` and QuadGK's approximate evaluation limit
     `maxiters = 10_000` per moment. QuadGK can exceed this limit on its initial panel.
@@ -325,8 +335,8 @@ function Integrals.GaussTuran(
     if isnothing(X₀)
         X₀ = collect(range(a, b, length = n + 2)[2:(end - 1)])
     else
+        X₀ = vec(collect(T, X₀))
         length(X₀) == n || throw(ArgumentError("X₀ must contain $n nodes"))
-        X₀ = Vector{T}(X₀)
     end
     nodes_are_feasible(X₀, a, b, ε, >) ||
         throw(ArgumentError("X₀ must contain finite interior nodes with all spacings greater than ε"))
