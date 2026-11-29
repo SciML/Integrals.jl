@@ -21,6 +21,38 @@ end
     end
 end
 
+@testset "Monomials at a zero node" begin
+    rule = Integrals.GaussTuran(basis, -1.0, 1.0, 1, 1)
+    @test only(rule.X) ≈ 0 atol = 1e-12
+    for k in 0:3
+        @test rule(x -> x^k) ≈ (1 - (-1)^(k + 1)) / (k + 1) atol = 1e-12
+    end
+end
+
+@testset "Runtime powers in rule evaluation" begin
+    multiplication_basis(x, j) = prod(_ -> x, 1:(j - 1); init = one(x))
+    rule = Integrals.GaussTuran(multiplication_basis, -1.0, 1.0, 1, 1)
+    @test only(rule.X) ≈ 0 atol = 1e-12
+    @test rule(x -> x * x) ≈ 2 / 3
+    apply_power(k) = rule(x -> x^k)
+    @test apply_power(2) ≈ 2 / 3
+end
+
+@testset "Basis row permutation" begin
+    centered_basis(x, j) = j == 1 ? one(x) : x - 0.5
+    reversed_basis(x, j) = centered_basis(x, 3 - j)
+    reference = Integrals.GaussTuran(centered_basis, 0.0, 1.0, 1, 0)
+    @test reference(identity) ≈ 0.5
+    for X₀ in (nothing, [0.25])
+        @testset "X₀ = $X₀" begin
+            rule = Integrals.GaussTuran(reversed_basis, 0.0, 1.0, 1, 0; X₀)
+            @test only(rule.X) ≈ 0.5
+            @test rule(one) ≈ 1
+            @test rule(identity) ≈ reference(identity)
+        end
+    end
+end
+
 @testset "Moment residual validation" begin
     @test_throws "moment residual" Integrals.GaussTuran(
         basis, 0.0, 1.0, 1, 0; w = x -> 2x, optimization_options = Optim.Options(iterations = 0)
