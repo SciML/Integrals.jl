@@ -372,14 +372,30 @@ function ArblibJL(; check_analytic=false, take_prec=false, warn_on_no_convergenc
 end
 
 
-"""
-    GSLIntegration(routine; kws...)
+function check_gsl_integration(f, wssize)
+    throw(ArgumentError("GSLIntegration supports only GSL.integration_cquad"))
+end
 
-One-dimensional quadrature of Float64-valued function using `routine` from GSL with
-additional arguments. For example `using Integrals, GSL; GSLIntegration(integration_cquad; wssize=100)`
 """
-struct GSLIntegration{F,A<:NamedTuple} <: SciMLBase.AbstractIntegralAlgorithm
+    GSLIntegration(integration_cquad; wssize)
+
+Integrate a real-valued scalar function over a one-dimensional interval using GSL's
+CQUAD routine. `GSL.integration_cquad` is the only supported routine. The required
+workspace size `wssize` is the number of intervals the workspace can store and
+must be an integer of at least 3. The `maxiters` solve keyword is unsupported.
+
+```julia
+using Integrals, GSL
+GSLIntegration(integration_cquad; wssize = 100)
+```
+"""
+struct GSLIntegration{F, A <: NamedTuple} <: SciMLBase.AbstractIntegralAlgorithm
     f::F
     kws::A
+
+    function GSLIntegration(f::F, kws::A) where {F, A <: NamedTuple}
+        check_gsl_integration(f, get(kws, :wssize, nothing))
+        return new{F, A}(f, kws)
+    end
 end
 GSLIntegration(f; kws...) = GSLIntegration(f, NamedTuple(kws))
