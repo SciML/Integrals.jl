@@ -49,27 +49,54 @@ end
     end
 
     @testset "Native failure and cached outputs" begin
-        handler = GSL.set_error_handler_off()
-        try
-            prob = IntegralProblem((x, p) -> inv(x^2), (0.0, 1.0))
-            sol = solve(prob, gsl_cquad())
-            @test sol.retcode == ReturnCode.Failure
-            @test isnan(sol.u) && isnan(sol.resid)
+        prob = IntegralProblem((x, p) -> p ? inv(x^2) : x^2, (0.0, 1.0), false)
+        cache = init(prob, gsl_cquad())
+        sol = solve!(cache)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ 1 / 3
 
-            prob = IntegralProblem((x, p) -> x^2, (0.0, 1.0))
-            cache = init(prob, gsl_cquad(); abstol = 1e-8)
-            @test solve!(cache).u ≈ 1 / 3
+        cache.p = true
+        failed = solve!(cache)
+        @test failed.retcode == ReturnCode.Failure
+        @test isnan(failed.u) && isnan(failed.resid)
 
-            good_kwargs = cache.kwargs
-            cache.kwargs = pairs((; abstol = -1.0))
-            failed = solve!(cache)
-            @test failed.retcode == ReturnCode.Failure
-            @test isnan(failed.u) && isnan(failed.resid)
+        cache.p = false
+        recovered = solve!(cache)
+        @test recovered.retcode == ReturnCode.Success
+        @test recovered.u ≈ 1 / 3
+    end
 
-            cache.kwargs = good_kwargs
-            @test solve!(cache).retcode == ReturnCode.Success
-        finally
-            GSL.set_error_handler(handler)
+    @testset "Unrepresentable intervals" begin
+        # The analytical integral is log(1.1), but the native midpoint overflows.
+        prob = IntegralProblem((x, p) -> inv(x), (1e308, 1.1e308))
+        @test_throws ArgumentError solve(prob, gsl_cquad())
+
+        # The analytical integral is 1, but both bounds convert to the same Float64.
+        lb = BigFloat(2)^54
+        prob = IntegralProblem((x, p) -> 1.0, (lb, lb + 1))
+        @test_throws ArgumentError solve(prob, gsl_cquad())
+
+        for domain in (
+            (big"1e309", big"2e309"), (-1e308, 1e308), (1.0, nextfloat(1.0)),
+            (0.0, nextfloat(0.0, 3)), (nextfloat(BigFloat(1)), BigFloat(2)),
+        )
+            prob = IntegralProblem((x, p) -> 1.0, domain)
+            @test_throws ArgumentError solve(prob, gsl_cquad())
+        end
+
+        prob = IntegralProblem((x, p) -> 1.0, (1.0, 1.0))
+        sol = solve(prob, gsl_cquad())
+        @test sol.retcode == ReturnCode.Success
+        @test iszero(sol.u)
+    end
+
+    @testset "Tolerance validation" begin
+        prob = IntegralProblem((x, p) -> x, (0.0, 1.0))
+        for (abstol, reltol) in (
+            (-1.0, 1e-8), (1e-8, -1.0), (NaN, 1e-8), (1e-8, Inf),
+            (0.0, 0.0), (0.0, prevfloat(eps(Cdouble))), (big"1e400", 0.0)
+        )
+            @test_throws ArgumentError solve(prob, gsl_cquad(); abstol, reltol)
         end
     end
 
@@ -99,12 +126,32 @@ end
         end
     end
 
-    @testset "Arguments" begin
-        prob = IntegralProblem((x, p) -> x, (0.0, 1.0))
-        for maxiters in (1, nothing)
-            @test_throws ArgumentError("GSLIntegration does not support maxiters") solve(
-                prob, gsl_cquad(); maxiters)
-        end
+    @testset "Maxiters forwarding" begin
+        f(x, p) = x^2
+        domain = (0.0, 1.0)
+        alg = gsl_cquad()
+        prob = IntegralProblem(f, domain)
+        maxiters_error = ArgumentError("GSLIntegration does not support maxiters")
+        @test_throws maxiters_error solve(prob, alg; maxiters = 1)
+        @test_throws maxiters_error init(prob, alg; maxiters = 1)
+        @test solve(prob, alg; maxiters = nothing).u ≈ 1 / 3
+        @test solve!(init(prob, alg; maxiters = nothing)).u ≈ 1 / 3
+
+        prob = IntegralProblem(f, domain; maxiters = 1)
+        @test_throws maxiters_error solve(prob, alg)
+        @test_throws maxiters_error solve(prob, alg; maxiters = nothing)
+        @test_throws maxiters_error solve!(init(prob, alg))
+        prob = IntegralProblem(f, domain; maxiters = nothing)
+        @test solve(prob, alg).u ≈ 1 / 3
+
+        cache = init(prob, alg)
+        @test_throws maxiters_error Integrals.__solvebp_call(
+            cache, alg, cache.sensealg, domain, cache.p; maxiters = 1)
+        @test Integrals.__solvebp_call(
+            cache, alg, cache.sensealg, domain, cache.p; maxiters = nothing).u ≈ 1 / 3
+    end
+
+    @testset "Constructor arguments" begin
         @test_throws ArgumentError GSLIntegration(integration_qags; wssize = 100)
         @test_throws ArgumentError GSLIntegration(integration_cquad)
         for wssize in (1, 2, 3.0, typemax(Csize_t))
