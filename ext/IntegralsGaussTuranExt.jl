@@ -1,13 +1,16 @@
 
 module IntegralsGaussTuranExt
 using Integrals
+using LinearAlgebra: ColumnNorm, qr
 if isdefined(Base, :get_extension)
     using ADTypes: AutoForwardDiff
+    import ForwardDiff
     using Optim
     using TaylorDiff
     using PreallocationTools
 else
     using ..ADTypes: AutoForwardDiff
+    import ..ForwardDiff
     using ..Optim
     using ..TaylorDiff
     using ..PreallocationTools
@@ -33,10 +36,8 @@ struct GaussTuranCache{T}
     a::T
     b::T
     ε::T
-    rhs_upper::Vector{T}
-    rhs_lower::Vector{T}
-    M_upper_buffer::LazyBufferCache{typeof(identity)}
-    M_lower_buffer::LazyBufferCache{typeof(identity)}
+    rhs::Vector{T}
+    M_buffer::LazyBufferCache{typeof(identity)}
     X_buffer::LazyBufferCache{typeof(identity)}
     A_buffer::LazyBufferCache{typeof(identity)}
     function GaussTuranCache(
@@ -46,8 +47,7 @@ struct GaussTuranCache{T}
             a::T,
             b::T,
             ε::T,
-            rhs_upper::Vector{T},
-            rhs_lower::Vector{T}
+            rhs::Vector{T}
     ) where {T}
         new{T}(
             n,
@@ -56,9 +56,7 @@ struct GaussTuranCache{T}
             a,
             b,
             ε,
-            rhs_upper,
-            rhs_lower,
-            LazyBufferCache(),
+            rhs,
             LazyBufferCache(),
             LazyBufferCache(),
             LazyBufferCache()
@@ -66,34 +64,55 @@ struct GaussTuranCache{T}
     end
 end
 
+primal_value(x) = x
+primal_value(x::ForwardDiff.Dual) = primal_value(ForwardDiff.value(x))
+
+finite_derivative(x) = isfinite(x)
+function finite_derivative(x::ForwardDiff.Dual)
+    return finite_derivative(ForwardDiff.value(x)) &&
+           all(finite_derivative, ForwardDiff.partials(x))
+end
+
+forward_derivatives(f, x, ::Val{0}) = (f(x),)
+function forward_derivatives(f, x, ::Val{P}) where {P}
+    higher(y) = ForwardDiff.derivative(f, y)
+    return (f(x), forward_derivatives(higher, x, Val(P - 1))...)
+end
+
 taylor_derivatives(f, x, ::Val{0}) = (f(x),)
 
 function taylor_derivatives(f, x, order::Val{P}) where {P}
-    series = TaylorScalar{P}(derivatives(f, x, one(x), order))
-    return (
-        TaylorDiff.value(series),
-        ntuple(i -> TaylorDiff.extract_derivative(series, Val(i)), order)...
-    )
+    # TaylorDiff's runtime power recurrence divides by the constant term.
+    if !iszero(primal_value(x))
+        series = TaylorScalar{P}(derivatives(f, x, one(x), order))
+        terms = (
+            TaylorDiff.value(series),
+            ntuple(i -> TaylorDiff.extract_derivative(series, Val(i)), order)...
+        )
+        all(finite_derivative, terms) && return terms
+    end
+    terms = forward_derivatives(f, x, order)
+    all(finite_derivative, terms) ||
+        throw(DomainError(primal_value(x),
+            "GaussTuran requires finite function values and derivatives at its nodes"))
+    return terms
 end
 
 """
-Function whose root defines the quadrature rule.
+Squared residual of the full moment system after fitting the weights.
 """
-function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
+function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
     (;
         n,
         s,
         N,
         a,
-        rhs_upper,
-        rhs_lower,
-        M_upper_buffer,
-        M_lower_buffer,
+        rhs,
+        M_buffer,
         A_buffer,
         X_buffer
     ) = cache
-    M_upper = M_upper_buffer[ΔX, (N, N)]
-    M_lower = M_lower_buffer[ΔX, (n, N)]
+    M = M_buffer[ΔX, (length(rhs), N)]
     A = A_buffer[ΔX, N]
     X = X_buffer[ΔX, n]
 
@@ -104,43 +123,33 @@ function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
     # Evaluating f
     order = Val(2s)
     for (i, x) in enumerate(X)
-        for j in 1:N
-            M_upper[j, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
-        end
-        for j in (N + 1):(N + n)
-            M_lower[j - N, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
+        for j in eachindex(rhs)
+            M[j, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
         end
     end
 
-    # Solving for A
-    A .= M_upper \ rhs_upper
-
-    # Computing output
-    out = zero(eltype(ΔX))
-    for i in eachindex(X)
-        out_term = -rhs_lower[i]
-        for j in eachindex(A)
-            out_term += A[j] * M_lower[i, j]
-        end
-        out += out_term^2
+    factorization = qr(M, ColumnNorm())
+    R = factorization.R
+    rank_tol = max(size(M)...) * eps(T) * abs(primal_value(R[1, 1]))
+    full_rank = all(1:N) do j
+        pivot = abs(primal_value(R[j, j]))
+        isfinite(pivot) && pivot > rank_tol
     end
-    return out
+    full_rank || error("GaussTuran construction failed: moment matrix is rank deficient")
+    A .= factorization \ rhs
+    return sum(abs2, M * A - rhs)
 end
 
 function check_moment_residuals(ΔX, weights, cache::GaussTuranCache{T}) where {T}
-    (; n, N, rhs_upper, rhs_lower, M_upper_buffer, M_lower_buffer) = cache
+    (; N, rhs, M_buffer) = cache
+    M = M_buffer[ΔX, (length(rhs), N)]
     atol = 64eps(T)
     rtol = sqrt(eps(T))
-    for (matrix, moments) in (
-        (M_upper_buffer[ΔX, (N, N)], rhs_upper),
-        (M_lower_buffer[ΔX, (n, N)], rhs_lower)
-    )
-        for (value, moment) in zip(matrix * weights, moments)
-            residual = abs(value - moment)
-            tolerance = max(atol, rtol * abs(moment))
-            if !(isfinite(residual) && residual <= tolerance)
-                error("GaussTuran construction failed: moment residual $residual must be finite and at most $tolerance")
-            end
+    for (value, moment) in zip(M * weights, rhs)
+        residual = abs(value - moment)
+        tolerance = max(atol, rtol * abs(moment))
+        if !(isfinite(residual) && residual <= tolerance)
+            error("GaussTuran construction failed: moment residual $residual must be finite and at most $tolerance")
         end
     end
     return
@@ -203,8 +212,12 @@ function (I::GaussTuranResult{T} where {T})(integrand)
 end
 
 function gauss_turan_options(::Type{T}, options::Optim.Options) where {T}
+    # Optim 1 lacks the copy constructor with keyword overrides.
+    settings = (;
+        (name => getproperty(options, name) for name in propertynames(options))...)
     return Optim.Options(
-        options;
+        ;
+        settings...,
         x_abstol = T(options.x_abstol),
         x_reltol = T(options.x_reltol),
         f_abstol = T(options.f_abstol),
@@ -241,11 +254,10 @@ define an overdetermined linear system M(X)A = b in the weights Aₘᵢ for a gi
 Before fitting, divide each equation by a fixed scale estimated from one QuadGK panel
 of `abs(w(x) * f(x, j))`. If that estimate is zero, use a panel of `abs(f(x, j))`
 instead. Each scale must be positive and finite.
-We split the matrix M into a square upper part M_upper of size (2s+1)n x (2s+1)n and a lower part M_lower of size n x (2s+1)n,
-and split b analogously. This gives A = M_upper⁻¹ * b_upper. Comparing the remaining
-moments M_lower * A to b_lower yields the loss function
+At each trial set of nodes, fit A by least squares over all the normalized moment
+equations using column-pivoted QR. The matrix must have full column rank. The loss is
 
-loss(X) = ||M_lower * A - b_lower||₂².
+loss(X) = ||M(X) * A - b||₂².
 
 Construction requires each normalized moment residual to be finite and no larger
 than `max(64eps(T), sqrt(eps(T)) * abs(normalized_moment))`.
@@ -355,14 +367,13 @@ function Integrals.GaussTuran(
         end
         return res.u
     end
-    rhs_upper = [integrate(j) for j in 1:N]
-    rhs_lower = [integrate(j) for j in (N + 1):(N + n)]
+    rhs = [integrate(j) for j in eachindex(scales)]
 
     # Solving constrained non linear problem for ΔX, see
     # https://julianlsolvers.github.io/Optim.jl/stable/examples/generated/ipnewton_basics/
 
     # The cache for evaluating GaussTuranLoss
-    cache = GaussTuranCache(n, s, N, a, b, ε, rhs_upper, rhs_lower)
+    cache = GaussTuranCache(n, s, N, a, b, ε, rhs)
 
     # The function whose root defines the quadrature rule
     # Note: the optimization method requires a Hessian,
