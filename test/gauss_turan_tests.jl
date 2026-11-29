@@ -115,6 +115,19 @@ end
     @test_throws ArgumentError Integrals.GaussTuran(premature_callback, 0.0, 1.0, 1, 11)
 end
 
+@testset "Moment column scaling" begin
+    monomial(x, j) = x^(j - 1)
+    max_s = Sys.WORD_SIZE == 64 ? 10 : 6
+    for (b, s) in ((1e-8, 1), (1.0f-3, 1), (1.0, max_s))
+        @testset "Upper endpoint $b, s = $s" begin
+            rule = Integrals.GaussTuran(monomial, zero(b), b, 1, s)
+            for k in 0:(2s + 1)
+                @test rule(x -> x^k) ≈ b^(k + 1) / (k + 1)
+            end
+        end
+    end
+end
+
 @testset "Endpoint precision" begin
     polynomial(x, j) = j == 1 ? one(x) : x^(j - 1)
     rule32 = Integrals.GaussTuran(polynomial, 0.0f0, 1.0f0, 1, 1)
@@ -132,6 +145,12 @@ end
 @testset "Mixed-precision initial nodes" begin
     rule = Integrals.GaussTuran(basis, 0.0, 1.0, 1, 0; X₀ = [0.3f0])
     @test rule.X isa Vector{Float64}
+    @test only(rule.X) ≈ 0.5
+    @test rule(identity) ≈ 0.5
+end
+
+@testset "Iterable initial nodes" begin
+    rule = Integrals.GaussTuran(basis, 0.0, 1.0, 1, 0; X₀ = (0.5,))
     @test only(rule.X) ≈ 0.5
     @test rule(identity) ≈ 0.5
 end
