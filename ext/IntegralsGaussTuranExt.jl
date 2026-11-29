@@ -3,10 +3,12 @@ module IntegralsGaussTuranExt
 using Base.Threads
 using Integrals
 if isdefined(Base, :get_extension)
+    using ADTypes: AutoForwardDiff
     using Optim
     using TaylorDiff
     using PreallocationTools
 else
+    using ..ADTypes: AutoForwardDiff
     using ..Optim
     using ..TaylorDiff
     using ..PreallocationTools
@@ -62,22 +64,30 @@ struct GaussTuranCache{T}
     end
 end
 
+function taylor_derivatives(f, x, order::Val{P}) where {P}
+    series = TaylorScalar{P}(derivatives(f, x, one(x), order))
+    return (
+        TaylorDiff.value(series),
+        ntuple(i -> TaylorDiff.extract_derivative(series, Val(i)), order)...
+    )
+end
+
 """
 Function whose root defines the quadrature rule.
 """
 function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
     (;
-    n,
-    s,
-    N,
-    a,
-    rhs_upper,
-    rhs_lower,
-    M_upper_buffer,
-    M_lower_buffer,
-    A_buffer,
-    X_buffer
-) = cache
+        n,
+        s,
+        N,
+        a,
+        rhs_upper,
+        rhs_lower,
+        M_upper_buffer,
+        M_lower_buffer,
+        A_buffer,
+        X_buffer
+    ) = cache
     M_upper = M_upper_buffer[ΔX, (N, N)]
     M_lower = M_lower_buffer[ΔX, (n, N)]
     A = A_buffer[ΔX, N]
@@ -88,13 +98,14 @@ function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
     X .+= a
 
     # Evaluating f
+    order = Val(2s)
     for (i, x) in enumerate(X)
         # Threads.@threads for j = 1:N
         for j in 1:N
-            M_upper[j, i:n:N] .= derivatives(x -> f(x, j), x, 1, Val(2s + 1)).value
+            M_upper[j, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
         end
         Threads.@threads for j in (N + 1):(N + n)
-            M_lower[j - N, i:n:N] .= derivatives(x -> f(x, j), x, 1, Val(2s + 1)).value
+            M_lower[j - N, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
         end
     end
 
@@ -134,14 +145,17 @@ struct GaussTuranResult{T, RType, dfType}
 end
 
 """
-    Input: function f(x, d) which gives the dth derivative of f
+    rule(g)
+
+Evaluate the quadrature rule on `g(x)` using its derivatives through order `2s`.
 """
 function (I::GaussTuranResult{T} where {T})(integrand)
     (; X, A, cache) = I
     (; s) = cache
     out = zero(eltype(X))
+    order = Val(2s)
     for (i, x) in enumerate(X)
-        derivs = derivatives(integrand, x, 1.0, Val(2s + 1)).value
+        derivs = taylor_derivatives(integrand, x, order)
         for (m, deriv) in enumerate(derivs)
             out += A[i, m] * deriv
         end
@@ -151,6 +165,8 @@ end
 
 """
     GaussTuran(f, a, b, n, s; w = DEFAULT_w, ε = nothing, X₀ = nothing)
+
+Load Optim, ForwardDiff, TaylorDiff, and PreallocationTools to enable this method.
 
 Determine a quadrature rule
 
@@ -174,8 +190,8 @@ loss(X) = ||M_lower * A - b_lower||₂ = ||M_lower * M_upper⁻¹ * b_upper - b_
 We have the constraints that we want X to be ordered and in the interval (a, b). To achieve this, we formulate the loss
 in terms of ΔX = (Δx₁, Δx₂, …, Δxₙ) = (x₁ - a, x₂ - x₁, …, xₙ - xₙ₋₁) on which we set the constraints
 
-ε ≤ Δxᵢ ≤ b - a - 2 * ε     i = 1, …, n
-nε ≤ a + ∑ΔX ≤ b - a - ε
+ε ≤ Δxᵢ ≤ b - a - nε     i = 1, …, n
+nε ≤ ∑ΔX ≤ b - a - ε
 
 where ε is an enforced minimum distance between the nodes. This prevents that consecutive nodes converge towards eachother making
 M_upper singular.
@@ -186,7 +202,7 @@ M_upper singular.
   - `a`: Integration lower bound
   - `b`: Integration upper bound
   - `n`: The number of nodes in the quadrature rule
-  - `s`: Determines the highest order derivative required from the functions fⱼ, currently 2(s + 1)
+  - `s`: Determines the highest derivative order used in the quadrature rule, `2s`
 
 ## Keyword Arguments
 
@@ -244,17 +260,17 @@ function Integrals.GaussTuran(
     cache = GaussTuranCache(n, s, N, a, b, ε, rhs_upper, rhs_lower)
 
     # The function whose root defines the quadrature rule
-    # Note: the optimization method requires a Hessian, 
+    # Note: the optimization method requires a Hessian,
     # which brings the highest order derivative required to 2s + 2
     func(ΔX) = GaussTuranLoss!(f, ΔX, cache)
-    df = TwiceDifferentiable(func, ΔX₀; autodiff = :forward)
+    df = TwiceDifferentiable(func, ΔX₀; autodiff = AutoForwardDiff())
 
     # The constraints on ΔX
     ΔX_lb = fill(ε, length(ΔX₀))
-    ΔX_ub = fill(b - a - 2 * ε, length(ΔX₀))
+    ΔX_ub = fill(b - a - n * ε, length(ΔX₀))
 
-    # Defining the variable and constraints nε ≤ a + ∑ΔX ≤ b - a - ε
-    sum_variable!(c, ΔX) = (c[1] = a + sum(ΔX); c)
+    # Defining the variable and constraints nε ≤ ∑ΔX ≤ b - a - ε
+    sum_variable!(c, ΔX) = (c[1] = sum(ΔX); c)
     sum_jacobian!(J, ΔX) = (J[1, :] .= one(eltype(ΔX)); J)
     sum_hessian!(H, ΔX, λ) = nothing
     sum_lb = [n * ε]

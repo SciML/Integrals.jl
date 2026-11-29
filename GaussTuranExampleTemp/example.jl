@@ -1,5 +1,6 @@
 using Optim
 using DoubleFloats
+using ForwardDiff
 using TaylorDiff
 using PreallocationTools
 using Integrals

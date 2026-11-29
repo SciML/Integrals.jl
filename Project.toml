@@ -14,6 +14,7 @@ Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 
 [weakdeps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 Arblib = "fb37089c-8514-4489-9461-98f9c8763369"
 ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 Cuba = "8a292aeb-7a57-582c-b821-06e4c11590b1"
@@ -32,11 +33,12 @@ IntegralsCubaExt = "Cuba"
 IntegralsCubatureExt = "Cubature"
 IntegralsFastGaussQuadratureExt = "FastGaussQuadrature"
 IntegralsForwardDiffExt = "ForwardDiff"
-IntegralsGaussTuranExt = ["Optim", "TaylorDiff", "PreallocationTools"]
+IntegralsGaussTuranExt = ["ADTypes", "ForwardDiff", "Optim", "TaylorDiff", "PreallocationTools"]
 IntegralsMCIntegrationExt = "MCIntegration"
 IntegralsZygoteExt = ["Zygote", "ChainRulesCore"]
 
 [compat]
+ADTypes = "1.11"
 Aqua = "0.8"
 Arblib = "1"
 ChainRulesCore = "1.18"
@@ -51,12 +53,15 @@ HCubature = "1.5.2"
 LinearAlgebra = "1.10"
 MCIntegration = "0.4.2"
 MonteCarloIntegration = "0.2"
+Optim = "2.3.2"
+PreallocationTools = "1.6"
 QuadGK = "2.9"
 Random = "1.10"
 Reexport = "1.0"
 SafeTestsets = "0.1"
 SciMLBase = "2.24"
 StaticArrays = "1"
+TaylorDiff = "0.3.6"
 Test = "1.10"
 Zygote = "0.6.69"
 julia = "1.10"
