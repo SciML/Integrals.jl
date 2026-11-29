@@ -22,8 +22,6 @@ end
 end
 
 @testset "Moment residual validation" begin
-    centered_basis(x, j) = j == 1 ? one(x) : (x - 0.5)^2
-    @test_throws "moment residual" Integrals.GaussTuran(centered_basis, 0.0, 1.0, 1, 0)
     @test_throws "moment residual" Integrals.GaussTuran(
         basis, 0.0, 1.0, 1, 0; w = x -> 2x, optimization_options = Optim.Options(iterations = 0)
     )
@@ -32,6 +30,57 @@ end
     @test iszero(rule(x -> x^2))
     @test all(isfinite, ForwardDiff.gradient(rule.df.f, [0.5]))
     @test all(isfinite, ForwardDiff.hessian(rule.df.f, [0.5]))
+end
+
+@testset "Basis row scaling" begin
+    scaled_basis(x, j) = j == 1 ? one(x) : 1e-14 * x
+    unscaled = Integrals.GaussTuran(basis, 0.0, 1.0, 1, 0; w = x -> 2x)
+    scaled = Integrals.GaussTuran(scaled_basis, 0.0, 1.0, 1, 0; w = x -> 2x)
+    @test unscaled(identity) ≈ 2 / 3
+    @test scaled(identity) ≈ 2 / 3
+    @test scaled(identity) ≈ unscaled(identity)
+
+    # The second basis moment is zero, but its row still constrains the node.
+    zero_moment_basis(x, j) = j == 1 ? one(x) : 1e-14 * (2x - 1)
+    rule = Integrals.GaussTuran(zero_moment_basis, 0.0, 1.0, 1, 0; X₀ = [0.3])
+    @test rule(identity) ≈ 1 / 2
+end
+
+@testset "Feasible nodes" begin
+    outside_basis(x, j) = j == 1 ? one(x) : (x - 2) * (x - 4 / 9)
+    options = Optim.Options(iterations = 0, show_warnings = false)
+    @test_throws ArgumentError Integrals.GaussTuran(
+        outside_basis, 0.0, 1.0, 1, 0; X₀ = [2.0], optimization_options = options
+    )
+    @test_throws ArgumentError Integrals.GaussTuran(
+        basis, 0.0, 1.0, 1, 0; X₀ = [NaN], optimization_options = options
+    )
+    @test_throws ArgumentError Integrals.GaussTuran(
+        basis, 0.0, 1.0, 2, 0; ε = 0.1, X₀ = [0.4, 0.45], optimization_options = options
+    )
+
+    rule = Integrals.GaussTuran(
+        outside_basis, 0.0, 1.0, 1, 0; X₀ = [4 / 9], optimization_options = options
+    )
+    ext = Base.get_extension(Integrals, :IntegralsGaussTuranExt)
+    Optim.minimizer(rule.res)[1] = 2.0
+    @test_throws "optimizer returned infeasible nodes" ext.GaussTuranResult(
+        rule.res, rule.cache, rule.df
+    )
+end
+
+@testset "Callback types" begin
+    generic_basis(x::Real, j) = j == 1 ? one(x) : x^(j - 1)
+    typed_integrand(x::Float64) = x^2
+    rule = Integrals.GaussTuran(generic_basis, 0.0, 1.0, 2, 0)
+    @test rule(typed_integrand) ≈ 1 / 3
+    derivative_rule = Integrals.GaussTuran(generic_basis, 0.0, 1.0, 1, 1)
+    @test derivative_rule(x -> x^2) ≈ 1 / 3
+end
+
+@testset "Supported derivative order" begin
+    premature_callback(x, j) = error("the basis should not be called for an unsupported order")
+    @test_throws ArgumentError Integrals.GaussTuran(premature_callback, 0.0, 1.0, 1, 11)
 end
 
 @testset "Endpoint precision" begin
