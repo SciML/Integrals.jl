@@ -33,6 +33,86 @@ gsl_cquad() = GSLIntegration(integration_cquad; wssize = 100)
     end
 end
 
+@testset "GSL CQUAD regression tests" begin
+    @testset "Convergence" begin
+        prob = IntegralProblem((x, p) -> cos(1000x), (0.0, 1.0))
+        alg = GSLIntegration(integration_cquad; wssize = 3)
+        sol = solve(prob, alg; abstol = 1e-8, reltol = 0.0)
+        @test sol.retcode == ReturnCode.ConvergenceFailure
+        @test sol.resid > 1e-8
+
+        prob = IntegralProblem((x, p) -> exp(x), (0.0, 1.0))
+        sol = solve(prob, gsl_cquad(); abstol = 0.0, reltol = 1e-8)
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ expm1(1.0) rtol=1e-8
+        @test 0 <= sol.resid <= 1e-8 * abs(sol.u)
+    end
+
+    @testset "Native failure and cached outputs" begin
+        handler = GSL.set_error_handler_off()
+        try
+            prob = IntegralProblem((x, p) -> inv(x^2), (0.0, 1.0))
+            sol = solve(prob, gsl_cquad())
+            @test sol.retcode == ReturnCode.Failure
+            @test isnan(sol.u) && isnan(sol.resid)
+
+            prob = IntegralProblem((x, p) -> x^2, (0.0, 1.0))
+            cache = init(prob, gsl_cquad(); abstol = 1e-8)
+            @test solve!(cache).u ≈ 1 / 3
+
+            good_kwargs = cache.kwargs
+            cache.kwargs = pairs((; abstol = -1.0))
+            failed = solve!(cache)
+            @test failed.retcode == ReturnCode.Failure
+            @test isnan(failed.u) && isnan(failed.resid)
+
+            cache.kwargs = good_kwargs
+            @test solve!(cache).retcode == ReturnCode.Success
+        finally
+            GSL.set_error_handler(handler)
+        end
+    end
+
+    @testset "Integrand finiteness" begin
+        prob = IntegralProblem((x, p) -> 1e308, (0.0, 2.0))
+        sol = solve(prob, gsl_cquad(); abstol = 0.0, reltol = 1e-8)
+        @test sol.retcode == ReturnCode.Failure
+
+        prob = IntegralProblem((x, p) -> NaN, (0.0, 1.0))
+        sol = solve(prob, gsl_cquad())
+        @test sol.retcode == ReturnCode.Failure
+
+        prob = IntegralProblem((x, p) -> iszero(x) ? NaN : x^2, (0.0, 1.0))
+        sol = solve(prob, gsl_cquad())
+        @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ 1 / 3
+    end
+
+    @testset "Vector points" begin
+        f(x, p) = x isa Vector{Float64} && length(x) == 1 ? only(x)^2 : 0.0
+        f!(y, x, p) = (y[1] = f(x, p); nothing)
+        for integrand in (f, IntegralFunction(f!, zeros(1)))
+            prob = IntegralProblem(integrand, ([0.0], [1.0]))
+            sol = solve(prob, gsl_cquad())
+            @test sol.retcode == ReturnCode.Success
+            @test sol.u ≈ 1 / 3
+        end
+    end
+
+    @testset "Arguments" begin
+        prob = IntegralProblem((x, p) -> x, (0.0, 1.0))
+        for maxiters in (1, nothing)
+            @test_throws ArgumentError("GSLIntegration does not support maxiters") solve(
+                prob, gsl_cquad(); maxiters)
+        end
+        @test_throws ArgumentError GSLIntegration(integration_qags; wssize = 100)
+        @test_throws ArgumentError GSLIntegration(integration_cquad)
+        for wssize in (1, 2, 3.0, typemax(Csize_t))
+            @test_throws ArgumentError GSLIntegration(integration_cquad; wssize)
+        end
+    end
+end
+
 max_dim_test = 2
 max_nout_test = 2
 reltol = 1e-3
