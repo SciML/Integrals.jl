@@ -78,7 +78,7 @@ end
 
         for domain in (
             (big"1e309", big"2e309"), (-1e308, 1e308), (1.0, nextfloat(1.0)),
-            (0.0, nextfloat(0.0, 3)), (nextfloat(BigFloat(1)), BigFloat(2)),
+            (0.0, nextfloat(0.0, 3)), (nextfloat(BigFloat(1)), BigFloat(2))
         )
             prob = IntegralProblem((x, p) -> 1.0, domain)
             @test_throws ArgumentError solve(prob, gsl_cquad())

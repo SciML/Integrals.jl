@@ -382,7 +382,9 @@ end
 Integrate a real-valued scalar function over a one-dimensional interval using GSL's
 CQUAD routine. `GSL.integration_cquad` is the only supported routine. The required
 workspace size `wssize` is the number of intervals the workspace can store and
-must be an integer of at least 3. The `maxiters` solve keyword is unsupported.
+must be an integer of at least 3. Bounds must be exactly representable as Float64
+and allow CQUAD to compute the midpoint and width of the interval in that precision.
+Leave `maxiters` unset or set it to `nothing`.
 
 ```julia
 using Integrals, GSL

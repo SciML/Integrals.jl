@@ -12,11 +12,15 @@ function Integrals.check_gsl_integration(::typeof(integration_cquad), wssize)
     return nothing
 end
 
+function check_cquad_maxiters(maxiters)
+    isnothing(maxiters) || throw(ArgumentError("GSLIntegration does not support maxiters"))
+    return nothing
+end
+
 function SciMLBase.init(
         prob::IntegralProblem, alg::GSLIntegration{typeof(integration_cquad)};
         kwargs...)
-    haskey(kwargs, :maxiters) &&
-        throw(ArgumentError("GSLIntegration does not support maxiters"))
+    check_cquad_maxiters(get(kwargs, :maxiters, nothing))
     return invoke(
         SciMLBase.init, Tuple{IntegralProblem, SciMLBase.AbstractIntegralAlgorithm},
         prob, alg; kwargs...)
@@ -43,14 +47,59 @@ function cquad_callback(x, params)
     return f(x)
 end
 
+function cquad_double(x, name)
+    if x isa Real
+        value = try
+            Cdouble(x)
+        catch err
+            err isa Union{InexactError, OverflowError, MethodError} || rethrow()
+            NaN
+        end
+        isfinite(value) && return value
+    end
+    throw(ArgumentError("CQUAD requires $name to be convertible to a finite Float64"))
+end
+
+function cquad_bounds(domain)
+    lb, ub = map(only, domain)
+    a = cquad_double(lb, "the first bound")
+    b = cquad_double(ub, "the second bound")
+    (a == lb && b == ub) ||
+        throw(ArgumentError("CQUAD bounds must be exactly representable as Float64"))
+
+    # GSL adds and subtracts the endpoints of each subinterval before halving.
+    max(abs(a), abs(b)) <= floatmax(Cdouble) / 2 ||
+        throw(ArgumentError("These bounds can overflow CQUAD's midpoint or width calculation"))
+    midpoint = (a + b) / 2
+    width = abs(b - a)
+    if a != b && (!(min(a, b) < midpoint < max(a, b)) || 2 * (width / 2) != width)
+        throw(ArgumentError("CQUAD cannot represent the interval midpoint and width in Float64"))
+    end
+    return a, b
+end
+
+function cquad_tolerances(abstol, reltol)
+    epsabs = cquad_double(abstol, "abstol")
+    epsrel = cquad_double(reltol, "reltol")
+    (abstol >= 0 && reltol >= 0) ||
+        throw(ArgumentError("CQUAD tolerances must be nonnegative"))
+    (epsabs > 0 || epsrel >= eps(Cdouble)) ||
+        throw(ArgumentError("CQUAD requires positive abstol or reltol of at least eps(Float64)"))
+    return epsabs, epsrel
+end
+
 function Integrals.__solvebp_call(cache::IntegralCache,
         alg::GSLIntegration{typeof(integration_cquad)}, sensealg, domain, p;
-        reltol = 1e-8, abstol = 1e-8)
-    prob = Integrals.build_problem(cache)
+        reltol = 1e-8, abstol = 1e-8, maxiters = nothing)
+    check_cquad_maxiters(maxiters)
+    check_cquad_maxiters(get(cache.prob_kwargs, :maxiters, nothing))
+    epsabs, epsrel = cquad_tolerances(abstol, reltol)
 
     if !all(isone∘length, domain)
         error("GSLIntegration only accepts one-dimensional quadrature problems.")
     end
+    a, b = cquad_bounds(domain)
+    prob = Integrals.build_problem(cache)
     @assert prob.f isa IntegralFunction
 
     lb = first(domain)
@@ -63,7 +112,6 @@ function Integrals.__solvebp_call(cache::IntegralCache,
     else
         x -> Cdouble(only(prob.f(point(x), p)))
     end
-    a, b = map(Cdouble ∘ only, domain)
     reversed = a > b
     if reversed
         a, b = b, a
@@ -80,7 +128,7 @@ function Integrals.__solvebp_call(cache::IntegralCache,
     status = GC.@preserve context gslcache begin
         gslf = gsl_function(ptr, Base.unsafe_convert(Ptr{Any}, context))
         integration_cquad(
-            gslf, a, b, abstol, reltol, getvalue(gslcache), result, abserr, nevals)
+            gslf, a, b, epsabs, epsrel, getvalue(gslcache), result, abserr, nevals)
     end
     if status != GSL_SUCCESS || !saw_finite[]
         return SciMLBase.build_solution(prob, alg, NaN, NaN; retcode = ReturnCode.Failure)
