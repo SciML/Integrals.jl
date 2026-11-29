@@ -2,6 +2,37 @@ using Integrals
 using Cuba, Cubature, Arblib, GSL
 using Test
 
+gsl_cquad() = GSLIntegration(integration_cquad; wssize = 100)
+
+@testset "GSL CQUAD" begin
+    for (lb, ub) in ((1.0, 3.0), (3.0, 1.0))
+        collected = Ref(false)
+        f = (x, p) -> begin
+            if !collected[]
+                GC.gc()
+                collected[] = true
+            end
+            return p * cos(100 * x)
+        end
+        f! = (y, x, p) -> (y[1] = f(x, p); nothing)
+        p = 2.0
+        expected = p * (sin(100 * ub) - sin(100 * lb)) / 100
+        abstol = 1e-4
+        cases = (("Scalar", f), ("In-place", IntegralFunction(f!, zeros(1))))
+        for (label, integrand) in cases
+            @testset "$label CQUAD from $lb to $ub" begin
+                collected[] = false
+                prob = IntegralProblem(integrand, (lb, ub), p)
+                sol = solve(prob, gsl_cquad(); abstol = abstol, reltol = 0.0)
+                @test sol.retcode == ReturnCode.Success
+                @test sol.u ≈ expected atol=abstol rtol=0
+                @test 0 <= sol.resid <= abstol
+                @test collected[]
+            end
+        end
+    end
+end
+
 max_dim_test = 2
 max_nout_test = 2
 reltol = 1e-3
