@@ -1,6 +1,5 @@
 
 module IntegralsGaussTuranExt
-using Base.Threads
 using Integrals
 if isdefined(Base, :get_extension)
     using ADTypes: AutoForwardDiff
@@ -100,11 +99,10 @@ function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
     # Evaluating f
     order = Val(2s)
     for (i, x) in enumerate(X)
-        # Threads.@threads for j = 1:N
         for j in 1:N
             M_upper[j, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
         end
-        Threads.@threads for j in (N + 1):(N + n)
+        for j in (N + 1):(N + n)
             M_lower[j - N, i:n:N] .= taylor_derivatives(x -> f(x, j), x, order)
         end
     end
@@ -121,7 +119,27 @@ function GaussTuranLoss!(f, ΔX::AbstractVector{T}, cache) where {T}
         end
         out += out_term^2
     end
-    sqrt(out)
+    return out
+end
+
+function check_moment_residuals(ΔX, weights, cache::GaussTuranCache{T}) where {T}
+    (; n, N, rhs_upper, rhs_lower, M_upper_buffer, M_lower_buffer) = cache
+    scale = max(maximum(abs, rhs_upper), maximum(abs, rhs_lower))
+    atol = 64eps(T) * scale
+    rtol = sqrt(eps(T))
+    for (matrix, moments) in (
+        (M_upper_buffer[ΔX, (N, N)], rhs_upper),
+        (M_lower_buffer[ΔX, (n, N)], rhs_lower)
+    )
+        for (value, moment) in zip(matrix * weights, moments)
+            residual = abs(value - moment)
+            tolerance = max(atol, rtol * abs(moment))
+            if !(isfinite(residual) && residual <= tolerance)
+                error("GaussTuran construction failed: moment residual $residual must be finite and at most $tolerance")
+            end
+        end
+    end
+    return
 end
 
 """
@@ -137,9 +155,12 @@ struct GaussTuranResult{T, RType, dfType}
 
     function GaussTuranResult(res, cache::GaussTuranCache{T}, df) where {T}
         (; A_buffer, s, n, N, a) = cache
-        X = cumsum(res.minimizer) .+ a
-        df.f(res.minimizer)
-        A = reshape(A_buffer[T[], N], (n, 2s + 1))
+        ΔX = Optim.minimizer(res)
+        X = cumsum(ΔX) .+ a
+        df.f(ΔX)
+        weights = A_buffer[ΔX, N]
+        check_moment_residuals(ΔX, weights, cache)
+        A = reshape(copy(weights), n, 2s + 1)
         new{T, typeof(res), typeof(df)}(X, A, res, cache, df)
     end
 end
@@ -147,7 +168,7 @@ end
 """
     rule(g)
 
-Evaluate the quadrature rule on `g(x)` using its derivatives through order `2s`.
+Approximate the weighted integral of `g(x)` using its derivatives through order `2s`.
 """
 function (I::GaussTuranResult{T} where {T})(integrand)
     (; X, A, cache) = I
@@ -163,8 +184,25 @@ function (I::GaussTuranResult{T} where {T})(integrand)
     out
 end
 
+function gauss_turan_options(::Type{T}, options::Optim.Options) where {T}
+    return Optim.Options(
+        options;
+        x_abstol = T(options.x_abstol),
+        x_reltol = T(options.x_reltol),
+        f_abstol = T(options.f_abstol),
+        f_reltol = T(options.f_reltol),
+        g_abstol = T(options.g_abstol),
+        outer_x_abstol = T(options.outer_x_abstol),
+        outer_x_reltol = T(options.outer_x_reltol),
+        outer_f_abstol = T(options.outer_f_abstol),
+        outer_f_reltol = T(options.outer_f_reltol),
+        outer_g_abstol = T(options.outer_g_abstol)
+    )
+end
+
 """
-    GaussTuran(f, a, b, n, s; w = DEFAULT_w, ε = nothing, X₀ = nothing)
+    GaussTuran(f, a, b, n, s; w = DEFAULT_w, ε = nothing, X₀ = nothing,
+        integration_kwargs = (;), optimization_options = nothing)
 
 Load Optim, ForwardDiff, TaylorDiff, and PreallocationTools to enable this method.
 
@@ -172,7 +210,8 @@ Determine a quadrature rule
 
 I(g) = ∑ₘ∑ᵢ Aₘᵢ * ∂ᵐ⁻¹g(xᵢ)         (m = 1, … 2s + 1, i = 1, …, n)
 
-that gives the precise integral ₐ∫ᵇf(x)dx for given linearly independent functions f₁, f₂, …, f₂₍ₛ₊₁₎ₙ.
+that approximates the weighted integral ₐ∫ᵇw(x)g(x)dx. Both endpoints must have the same
+type `T`, which must be `Float32`, `Float64`, or `BigFloat`.
 
 Method:
 
@@ -182,10 +221,14 @@ The equations
 
 define an overdetermined linear system M(X)A = b in the weights Aₘᵢ for a given X = (x₁, x₂, …, xₙ).
 We split the matrix M into a square upper part M_upper of size (2s+1)n x (2s+1)n and a lower part M_lower of size n x (2s+1)n,
-and the right hand size b analogously. From this we obtain A = M_upper⁻¹ * b_upper. Then we can asses the correctness of X by comparing
-M_lower * A to b_lower, i.e. how well the last n equations holds. This yields the loss function
+and split b analogously. This gives A = M_upper⁻¹ * b_upper. Comparing the remaining
+moments M_lower * A to b_lower yields the loss function
 
-loss(X) = ||M_lower * A - b_lower||₂ = ||M_lower * M_upper⁻¹ * b_upper - b_lower||₂.
+loss(X) = ||M_lower * A - b_lower||₂².
+
+Construction requires every fitted basis moment to have a finite residual no larger
+than the greater of `sqrt(eps(T)) * abs(moment)` and `64eps(T)` times the largest
+absolute basis moment.
 
 We have the constraints that we want X to be ordered and in the interval (a, b). To achieve this, we formulate the loss
 in terms of ΔX = (Δx₁, Δx₂, …, Δxₙ) = (x₁ - a, x₂ - x₁, …, xₙ - xₙ₋₁) on which we set the constraints
@@ -209,9 +252,11 @@ M_upper singular.
   - `w`: the integrand weighting function, must have signature w(x::Number)::Number. Defaults to `w(x) = 1`.
   - `ε`: the minimum distance between nodes. Defaults to 1e-3 * (b - a) / (n + 1).
   - `X₀`: The initial guess for the nodes. Defaults to uniformly distributed over (a, b).
-  - `integration_kwargs`: The key word arguments passed to `solve` for integrating w * fⱼ
-  - `optimization_kwargs`: The key word arguments passed to `Optim.Options` for the minization problem
-    for finding X.
+  - `integration_kwargs`: Overrides the defaults `abstol = eps(T)`,
+    `reltol = sqrt(eps(T))`, and a QuadGK evaluation budget of `maxiters = 10_000` per moment.
+    Construction fails if a moment estimate does not meet the requested tolerances.
+  - `optimization_options`: An `Optim.Options` object for finding the nodes. Defaults to
+    `Optim.Options(; g_abstol = eps(T))`.
 """
 function Integrals.GaussTuran(
         f,
@@ -222,14 +267,18 @@ function Integrals.GaussTuran(
         w = DEFAULT_w,
         ε = nothing,
         X₀ = nothing,
-        integration_kwargs::NamedTuple = (; reltol = 1e-120),
-        optimization_options::Optim.Options = Optim.Options()
+        integration_kwargs::NamedTuple = (;),
+        optimization_options::Union{Nothing, Optim.Options} = nothing
 ) where {T <: AbstractFloat}
+    T in (Float32, Float64, BigFloat) ||
+        throw(ArgumentError("GaussTuran endpoints must be Float32, Float64, or BigFloat"))
+
     # Initial guess
     if isnothing(X₀)
         X₀ = collect(range(a, b, length = n + 2)[2:(end - 1)])
     else
-        @assert length(X₀) == n
+        length(X₀) == n || throw(ArgumentError("X₀ must contain $n nodes"))
+        X₀ = Vector{T}(X₀)
     end
     ΔX₀ = diff(X₀)
     pushfirst!(ΔX₀, X₀[1] - a)
@@ -243,11 +292,21 @@ function Integrals.GaussTuran(
     ε = T(ε)
 
     # Integrate w * f
-    integrand = (out, x, j) -> out[] = w(x) * f(x, j)
+    settings = merge((; abstol = eps(T), reltol = sqrt(eps(T)), maxiters = 10_000), integration_kwargs)
+    (; abstol, reltol, maxiters) = settings
+    all(tol -> isfinite(tol) && tol >= 0, (abstol, reltol)) ||
+        throw(ArgumentError("moment integration tolerances must be finite and nonnegative"))
+    maxiters isa Integer && maxiters > 0 ||
+        throw(ArgumentError("the moment integration evaluation budget must be a positive integer"))
+    integrand = (x, j) -> T(w(x) * f(x, j))
     function integrate(j)
-        prob = IntegralProblem{true}(integrand, (a, b), j)
-        res = solve(prob, QuadGKJL(); integration_kwargs...)
-        res.u[]
+        prob = IntegralProblem{false}(integrand, (a, b), j)
+        res = solve(prob, QuadGKJL(); settings...)
+        tolerance = max(abstol, reltol * abs(res.u))
+        if !(isfinite(res.u) && isfinite(res.resid) && res.resid <= tolerance)
+            error("GaussTuran construction failed: moment $j integration error $(res.resid) did not meet tolerance $tolerance within the evaluation budget")
+        end
+        return res.u
     end
     N = (2s + 1) * n
     rhs_upper = [integrate(j) for j in 1:N]
@@ -286,7 +345,11 @@ function Integrals.GaussTuran(
     )
 
     # Solve for the quadrature rule by minimizing the loss function
-    res = Optim.optimize(df, constraints, T.(ΔX₀), IPNewton(), optimization_options)
+    if isnothing(optimization_options)
+        optimization_options = Optim.Options(; g_abstol = eps(T))
+    end
+    options = gauss_turan_options(T, optimization_options)
+    res = Optim.optimize(df, constraints, ΔX₀, IPNewton(), options)
 
     GaussTuranResult(res, cache, df)
 end
