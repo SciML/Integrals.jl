@@ -16,6 +16,9 @@ end
 ########################################################
 ## Computing Gauss-Turán quadrature rules
 
+# TaylorDiff extracts derivatives using factorials of native integers.
+const MAX_GAUSS_TURAN_S = Sys.WORD_SIZE == 64 ? 10 : 6
+
 function DEFAULT_w(x::T)::T where {T}
     one(T)
 end
@@ -62,6 +65,8 @@ struct GaussTuranCache{T}
         )
     end
 end
+
+taylor_derivatives(f, x, ::Val{0}) = (f(x),)
 
 function taylor_derivatives(f, x, order::Val{P}) where {P}
     series = TaylorScalar{P}(derivatives(f, x, one(x), order))
@@ -124,8 +129,7 @@ end
 
 function check_moment_residuals(ΔX, weights, cache::GaussTuranCache{T}) where {T}
     (; n, N, rhs_upper, rhs_lower, M_upper_buffer, M_lower_buffer) = cache
-    scale = max(maximum(abs, rhs_upper), maximum(abs, rhs_lower))
-    atol = 64eps(T) * scale
+    atol = 64eps(T)
     rtol = sqrt(eps(T))
     for (matrix, moments) in (
         (M_upper_buffer[ΔX, (N, N)], rhs_upper),
@@ -142,6 +146,17 @@ function check_moment_residuals(ΔX, weights, cache::GaussTuranCache{T}) where {
     return
 end
 
+function nodes_are_feasible(nodes, a, b, ε, spacing_ok)
+    previous = a
+    for x in nodes
+        if !(isfinite(x) && a < x < b && spacing_ok(x - previous, ε))
+            return false
+        end
+        previous = x
+    end
+    return spacing_ok(b - previous, ε)
+end
+
 """
     Callable result object of the Gauss-Turán quadrature rule
     computation algorithm.
@@ -154,9 +169,11 @@ struct GaussTuranResult{T, RType, dfType}
     df::dfType
 
     function GaussTuranResult(res, cache::GaussTuranCache{T}, df) where {T}
-        (; A_buffer, s, n, N, a) = cache
+        (; A_buffer, s, n, N, a, b, ε) = cache
         ΔX = Optim.minimizer(res)
         X = cumsum(ΔX) .+ a
+        nodes_are_feasible(X, a, b, ε, >=) ||
+            error("GaussTuran construction failed: optimizer returned infeasible nodes")
         df.f(ΔX)
         weights = A_buffer[ΔX, N]
         check_moment_residuals(ΔX, weights, cache)
@@ -169,6 +186,7 @@ end
     rule(g)
 
 Approximate the weighted integral of `g(x)` using its derivatives through order `2s`.
+For `s = 0`, the rule calls `g` directly on the nodes.
 """
 function (I::GaussTuranResult{T} where {T})(integrand)
     (; X, A, cache) = I
@@ -220,15 +238,17 @@ The equations
 ∑ₘ∑ᵢ Aₘᵢ * ∂ᵐ⁻¹fⱼ(xᵢ) = ₐ∫ᵇw(x)fⱼ(x)dx        j = 1, …, 2(s+1)n
 
 define an overdetermined linear system M(X)A = b in the weights Aₘᵢ for a given X = (x₁, x₂, …, xₙ).
+Before fitting, divide each equation by a fixed scale estimated from one QuadGK panel
+of `abs(w(x) * f(x, j))`. If that estimate is zero, use a panel of `abs(f(x, j))`
+instead. Each scale must be positive and finite.
 We split the matrix M into a square upper part M_upper of size (2s+1)n x (2s+1)n and a lower part M_lower of size n x (2s+1)n,
 and split b analogously. This gives A = M_upper⁻¹ * b_upper. Comparing the remaining
 moments M_lower * A to b_lower yields the loss function
 
 loss(X) = ||M_lower * A - b_lower||₂².
 
-Construction requires every fitted basis moment to have a finite residual no larger
-than the greater of `sqrt(eps(T)) * abs(moment)` and `64eps(T)` times the largest
-absolute basis moment.
+Construction requires each normalized moment residual to be finite and no larger
+than `max(64eps(T), sqrt(eps(T)) * abs(normalized_moment))`.
 
 We have the constraints that we want X to be ordered and in the interval (a, b). To achieve this, we formulate the loss
 in terms of ΔX = (Δx₁, Δx₂, …, Δxₙ) = (x₁ - a, x₂ - x₁, …, xₙ - xₙ₋₁) on which we set the constraints
@@ -236,25 +256,31 @@ in terms of ΔX = (Δx₁, Δx₂, …, Δxₙ) = (x₁ - a, x₂ - x₁, …, x
 ε ≤ Δxᵢ ≤ b - a - nε     i = 1, …, n
 nε ≤ ∑ΔX ≤ b - a - ε
 
-where ε is an enforced minimum distance between the nodes. This prevents that consecutive nodes converge towards eachother making
-M_upper singular.
+Here ε is the minimum spacing between nodes and from each endpoint to its nearest
+node. The initial spacings must exceed ε so the optimizer starts in the interior.
 
 ## Inputs
 
-  - `f`: Function with signature `f(x::T, j)::T` that returns fⱼ at x
+  - `f`: Basis callback `f(x, j)` returning fⱼ at x. It must support generic real
+    inputs, including ForwardDiff duals and TaylorDiff scalars, and preserve their
+    derivative information in its arithmetic. For example,
+    `f(x::Real, j::Integer) = j == 1 ? one(x) : x^(j - 1)`.
   - `a`: Integration lower bound
   - `b`: Integration upper bound
   - `n`: The number of nodes in the quadrature rule
-  - `s`: Determines the highest derivative order used in the quadrature rule, `2s`
+  - `s`: Integer from 0 through 10 on 64-bit platforms, or through 6 on 32-bit platforms.
+    The highest derivative order used in the rule is `2s`.
 
 ## Keyword Arguments
 
   - `w`: the integrand weighting function, must have signature w(x::Number)::Number. Defaults to `w(x) = 1`.
-  - `ε`: the minimum distance between nodes. Defaults to 1e-3 * (b - a) / (n + 1).
+  - `ε`: The minimum spacing between nodes and from the endpoints. Must be positive
+    and less than `(b - a) / (n + 1)`. Defaults to `1e-3 * (b - a) / (n + 1)`.
   - `X₀`: The initial guess for the nodes. Defaults to uniformly distributed over (a, b).
-  - `integration_kwargs`: Overrides the defaults `abstol = eps(T)`,
-    `reltol = sqrt(eps(T))`, and a QuadGK evaluation budget of `maxiters = 10_000` per moment.
-    Construction fails if a moment estimate does not meet the requested tolerances.
+  - `integration_kwargs`: Overrides the normalized moment tolerances `abstol = eps(T)`
+    and `reltol = sqrt(eps(T))` and QuadGK's approximate evaluation limit
+    `maxiters = 10_000` per moment. QuadGK can exceed this limit on its initial panel.
+    Construction fails if a normalized moment estimate does not meet the requested tolerances.
   - `optimization_options`: An `Optim.Options` object for finding the nodes. Defaults to
     `Optim.Options(; g_abstol = eps(T))`.
 """
@@ -272,6 +298,16 @@ function Integrals.GaussTuran(
 ) where {T <: AbstractFloat}
     T in (Float32, Float64, BigFloat) ||
         throw(ArgumentError("GaussTuran endpoints must be Float32, Float64, or BigFloat"))
+    n isa Integer && n > 0 || throw(ArgumentError("n must be a positive integer"))
+    s isa Integer && 0 <= s <= MAX_GAUSS_TURAN_S ||
+        throw(ArgumentError("s must be an integer between 0 and $MAX_GAUSS_TURAN_S"))
+    s = Int(s)
+    width = b - a
+    isfinite(width) && width > 0 ||
+        throw(ArgumentError("GaussTuran requires a finite interval with a < b"))
+    ε = T(isnothing(ε) ? 1e-3 * width / (n + 1) : ε)
+    0 < ε < width / (n + 1) ||
+        throw(ArgumentError("ε must be positive and less than (b - a) / (n + 1)"))
 
     # Initial guess
     if isnothing(X₀)
@@ -280,35 +316,45 @@ function Integrals.GaussTuran(
         length(X₀) == n || throw(ArgumentError("X₀ must contain $n nodes"))
         X₀ = Vector{T}(X₀)
     end
+    nodes_are_feasible(X₀, a, b, ε, >) ||
+        throw(ArgumentError("X₀ must contain finite interior nodes with all spacings greater than ε"))
     ΔX₀ = diff(X₀)
     pushfirst!(ΔX₀, X₀[1] - a)
 
-    # Minimum distance between nodes
-    if isnothing(ε)
-        ε = 1e-3 * (b - a) / (n + 1)
-    else
-        @assert 0 < ε ≤ (b - a) / (n + 1)
-    end
-    ε = T(ε)
-
-    # Integrate w * f
+    # Integrate the normalized weighted basis functions.
     settings = merge((; abstol = eps(T), reltol = sqrt(eps(T)), maxiters = 10_000), integration_kwargs)
     (; abstol, reltol, maxiters) = settings
     all(tol -> isfinite(tol) && tol >= 0, (abstol, reltol)) ||
         throw(ArgumentError("moment integration tolerances must be finite and nonnegative"))
     maxiters isa Integer && maxiters > 0 ||
-        throw(ArgumentError("the moment integration evaluation budget must be a positive integer"))
-    integrand = (x, j) -> T(w(x) * f(x, j))
+        throw(ArgumentError("the moment integration evaluation limit must be a positive integer"))
+    quadrature = QuadGKJL()
+    weighted_basis(x, j) = T(w(x) * f(x, j))
+    function panel_integral(integrand, j)
+        prob = IntegralProblem{false}(integrand, (a, b), j)
+        return solve(prob, quadrature; maxiters = 1).u
+    end
+    N = (2s + 1) * n
+    scales = map(1:(N + n)) do j
+        scale = panel_integral((x, k) -> abs(weighted_basis(x, k)), j)
+        if iszero(scale)
+            scale = panel_integral((x, k) -> abs(T(f(x, k))), j)
+        end
+        isfinite(scale) && scale > 0 ||
+            error("GaussTuran construction failed: basis row $j has no positive finite scale")
+        return scale
+    end
+    normalized_basis(x, j) = f(x, j) / scales[j]
+    integrand(x, j) = weighted_basis(x, j) / scales[j]
     function integrate(j)
         prob = IntegralProblem{false}(integrand, (a, b), j)
-        res = solve(prob, QuadGKJL(); settings...)
+        res = solve(prob, quadrature; settings...)
         tolerance = max(abstol, reltol * abs(res.u))
         if !(isfinite(res.u) && isfinite(res.resid) && res.resid <= tolerance)
             error("GaussTuran construction failed: moment $j integration error $(res.resid) did not meet tolerance $tolerance within the evaluation budget")
         end
         return res.u
     end
-    N = (2s + 1) * n
     rhs_upper = [integrate(j) for j in 1:N]
     rhs_lower = [integrate(j) for j in (N + 1):(N + n)]
 
@@ -321,19 +367,19 @@ function Integrals.GaussTuran(
     # The function whose root defines the quadrature rule
     # Note: the optimization method requires a Hessian,
     # which brings the highest order derivative required to 2s + 2
-    func(ΔX) = GaussTuranLoss!(f, ΔX, cache)
+    func(ΔX) = GaussTuranLoss!(normalized_basis, ΔX, cache)
     df = TwiceDifferentiable(func, ΔX₀; autodiff = AutoForwardDiff())
 
     # The constraints on ΔX
     ΔX_lb = fill(ε, length(ΔX₀))
-    ΔX_ub = fill(b - a - n * ε, length(ΔX₀))
+    ΔX_ub = fill(width - n * ε, length(ΔX₀))
 
     # Defining the variable and constraints nε ≤ ∑ΔX ≤ b - a - ε
     sum_variable!(c, ΔX) = (c[1] = sum(ΔX); c)
     sum_jacobian!(J, ΔX) = (J[1, :] .= one(eltype(ΔX)); J)
     sum_hessian!(H, ΔX, λ) = nothing
     sum_lb = [n * ε]
-    sum_ub = [b - a - ε]
+    sum_ub = [width - ε]
     constraints = TwiceDifferentiableConstraints(
         sum_variable!,
         sum_jacobian!,
