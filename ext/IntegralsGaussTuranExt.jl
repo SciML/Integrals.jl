@@ -37,6 +37,7 @@ struct GaussTuranCache{T}
     b::T
     ε::T
     rhs::Vector{T}
+    weight_scale::T
     M_buffer::LazyBufferCache{typeof(identity)}
     X_buffer::LazyBufferCache{typeof(identity)}
     A_buffer::LazyBufferCache{typeof(identity)}
@@ -47,7 +48,8 @@ struct GaussTuranCache{T}
             a::T,
             b::T,
             ε::T,
-            rhs::Vector{T}
+            rhs::Vector{T},
+            weight_scale::T
     ) where {T}
         new{T}(
             n,
@@ -57,6 +59,7 @@ struct GaussTuranCache{T}
             b,
             ε,
             rhs,
+            weight_scale,
             LazyBufferCache(),
             LazyBufferCache(),
             LazyBufferCache()
@@ -82,8 +85,9 @@ end
 taylor_derivatives(f, x, ::Val{0}) = (f(x),)
 
 function taylor_derivatives(f, x, order::Val{P}) where {P}
-    # TaylorDiff's runtime power recurrence divides by the constant term.
-    if !iszero(primal_value(x))
+    # At second order, nested ForwardDiff avoids TaylorDiff's power recurrence,
+    # which can lose finite derivatives when its constant term is tiny.
+    if P > 2 && !iszero(primal_value(x))
         series = TaylorScalar{P}(derivatives(f, x, one(x), order))
         terms = (
             TaylorDiff.value(series),
@@ -186,7 +190,7 @@ struct GaussTuranResult{T, RType, dfType}
     df::dfType
 
     function GaussTuranResult(res, cache::GaussTuranCache{T}, df) where {T}
-        (; A_buffer, s, n, N, a, b, ε) = cache
+        (; A_buffer, s, n, N, a, b, ε, weight_scale) = cache
         ΔX = Optim.minimizer(res)
         X = cumsum(ΔX) .+ a
         nodes_are_feasible(X, a, b, ε, >=) ||
@@ -194,7 +198,7 @@ struct GaussTuranResult{T, RType, dfType}
         df.f(ΔX)
         weights = A_buffer[ΔX, N]
         check_moment_residuals(ΔX, weights, cache)
-        A = reshape(copy(weights), n, 2s + 1)
+        A = reshape(weights .* weight_scale, n, 2s + 1)
         new{T, typeof(res), typeof(df)}(X, A, res, cache, df)
     end
 end
@@ -259,9 +263,9 @@ The equations
 ∑ₘ∑ᵢ Aₘᵢ * ∂ᵐ⁻¹fⱼ(xᵢ) = ₐ∫ᵇw(x)fⱼ(x)dx        j = 1, …, 2(s+1)n
 
 define an overdetermined linear system M(X)A = b in the weights Aₘᵢ for a given X = (x₁, x₂, …, xₙ).
-Before fitting, divide each equation by a fixed scale estimated from one QuadGK panel
-of `abs(w(x) * f(x, j))`. If that estimate is zero, use a panel of `abs(f(x, j))`
-instead. Each scale must be positive and finite.
+Scale the weight and basis separately before forming weighted moments. Use one
+QuadGK panel of the absolute scaled product to further normalize each equation
+when that integral is nonzero. Restore the weight scale after fitting.
 At each trial set of nodes, fit A by least squares over all the normalized moment
 equations using column-pivoted QR on a column-equilibrated matrix. The weights are
 rescaled for the original columns. The equilibrated matrix must have full column rank.
@@ -351,22 +355,26 @@ function Integrals.GaussTuran(
     maxiters isa Integer && maxiters > 0 ||
         throw(ArgumentError("the moment integration evaluation limit must be a positive integer"))
     quadrature = QuadGKJL()
-    weighted_basis(x, j) = T(w(x) * f(x, j))
     function panel_integral(integrand, j)
         prob = IntegralProblem{false}(integrand, (a, b), j)
         return solve(prob, quadrature; maxiters = 1).u
     end
+    weight_magnitude = panel_integral((x, _) -> abs(T(w(x))), nothing) / width
+    weight_scale = iszero(weight_magnitude) ? one(T) : weight_magnitude
     N = (2s + 1) * n
-    scales = map(1:(N + n)) do j
-        scale = panel_integral((x, k) -> abs(weighted_basis(x, k)), j)
-        if iszero(scale)
-            scale = panel_integral((x, k) -> abs(T(f(x, k))), j)
-        end
+    basis_scales = map(1:(N + n)) do j
+        scale = panel_integral((x, k) -> abs(T(f(x, k))), j)
         isfinite(scale) && scale > 0 ||
             error("GaussTuran construction failed: basis row $j has no positive finite scale")
         return scale
     end
-    normalized_basis(x, j) = f(x, j) / scales[j]
+    scaled_basis(x, j) = f(x, j) / basis_scales[j]
+    weighted_basis(x, j) = T(w(x) / weight_scale) * T(scaled_basis(x, j))
+    scales = map(eachindex(basis_scales)) do j
+        scale = panel_integral((x, k) -> abs(weighted_basis(x, k)), j)
+        return iszero(scale) ? one(T) : scale
+    end
+    normalized_basis(x, j) = scaled_basis(x, j) / scales[j]
     integrand(x, j) = weighted_basis(x, j) / scales[j]
     function integrate(j)
         prob = IntegralProblem{false}(integrand, (a, b), j)
@@ -383,7 +391,7 @@ function Integrals.GaussTuran(
     # https://julianlsolvers.github.io/Optim.jl/stable/examples/generated/ipnewton_basics/
 
     # The cache for evaluating GaussTuranLoss
-    cache = GaussTuranCache(n, s, N, a, b, ε, rhs)
+    cache = GaussTuranCache(n, s, N, a, b, ε, rhs, weight_scale)
 
     # The function whose root defines the quadrature rule
     # Note: the optimization method requires a Hessian,

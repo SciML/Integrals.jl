@@ -38,6 +38,15 @@ end
     @test apply_power(2) ≈ 2 / 3
 end
 
+@testset "Runtime power at a tiny offset" begin
+    rule = Integrals.GaussTuran(
+        basis, 0.0, 1.0, 1, 1; optimization_options = Optim.Options(iterations = 0)
+    )
+    @test only(rule.X) == 0.5
+    apply_power(k) = rule(x -> (x - 0.5 + 1e-170)^k)
+    @test apply_power(2) ≈ 1 / 12
+end
+
 @testset "Basis row permutation" begin
     centered_basis(x, j) = j == 1 ? one(x) : x - 0.5
     reversed_basis(x, j) = centered_basis(x, 3 - j)
@@ -76,6 +85,14 @@ end
     zero_moment_basis(x, j) = j == 1 ? one(x) : 1e-14 * (2x - 1)
     rule = Integrals.GaussTuran(zero_moment_basis, 0.0, 1.0, 1, 0; X₀ = [0.3])
     @test rule(identity) ≈ 1 / 2
+end
+
+@testset "Tiny weight and basis scales" begin
+    for scale in (1.0, 1e-200)
+        scaled_basis(x, j) = scale * basis(x, j)
+        rule = Integrals.GaussTuran(scaled_basis, 0.0, 1.0, 1, 0; w = x -> 1e-200)
+        @test rule(one) ≈ 1e-200 rtol = 1e-12
+    end
 end
 
 @testset "Feasible nodes" begin
