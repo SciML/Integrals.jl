@@ -76,26 +76,30 @@ function finite_derivative(x::ForwardDiff.Dual)
            all(finite_derivative, ForwardDiff.partials(x))
 end
 
-forward_derivatives(f, x, ::Val{0}) = (f(x),)
-function forward_derivatives(f, x, ::Val{P}) where {P}
-    higher(y) = ForwardDiff.derivative(f, y)
-    return (f(x), forward_derivatives(higher, x, Val(P - 1))...)
+# Mark only our Taylor coefficients so integer powers can use multiplication
+# without changing the behavior of TaylorDiff scalars elsewhere.
+struct GaussTuranSeriesTag end
+const GaussTuranSeriesCoefficient = ForwardDiff.Dual{<:ForwardDiff.Tag{GaussTuranSeriesTag}}
+
+function Base.:^(series::TaylorScalar{<:GaussTuranSeriesCoefficient}, n::Integer)
+    n >= 0 && return Base.power_by_squaring(series, n)
+    inverse = inv(series)
+    return Base.power_by_squaring(inverse, -(n + 1)) * inverse
 end
+
+untag_coefficient(x) = x
+untag_coefficient(x::GaussTuranSeriesCoefficient) = ForwardDiff.value(x)
 
 taylor_derivatives(f, x, ::Val{0}) = (f(x),)
 
 function taylor_derivatives(f, x, order::Val{P}) where {P}
-    # At second order, nested ForwardDiff avoids TaylorDiff's power recurrence,
-    # which can lose finite derivatives when its constant term is tiny.
-    if P > 2 && !iszero(primal_value(x))
-        series = TaylorScalar{P}(derivatives(f, x, one(x), order))
-        terms = (
-            TaylorDiff.value(series),
-            ntuple(i -> TaylorDiff.extract_derivative(series, Val(i)), order)...
-        )
-        all(finite_derivative, terms) && return terms
-    end
-    terms = forward_derivatives(f, x, order)
+    tag = ForwardDiff.Tag(GaussTuranSeriesTag(), typeof(x))
+    seed = ForwardDiff.Dual{typeof(tag)}(x)
+    series = TaylorScalar{P}(derivatives(f, seed, one(seed), order))
+    terms = (
+        untag_coefficient(TaylorDiff.value(series)),
+        ntuple(i -> untag_coefficient(TaylorDiff.extract_derivative(series, Val(i))), order)...
+    )
     all(finite_derivative, terms) ||
         throw(DomainError(primal_value(x),
             "GaussTuran requires finite function values and derivatives at its nodes"))
@@ -111,6 +115,7 @@ function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
         s,
         N,
         a,
+        b,
         rhs,
         M_buffer,
         A_buffer,
@@ -122,7 +127,7 @@ function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
 
     # Compute X from ΔX
     cumsum!(X, ΔX)
-    X .+= a
+    @. X = a + (b - a) * X
 
     # Evaluating f
     order = Val(2s)
@@ -192,13 +197,13 @@ struct GaussTuranResult{T, RType, dfType}
     function GaussTuranResult(res, cache::GaussTuranCache{T}, df) where {T}
         (; A_buffer, s, n, N, a, b, ε, weight_scale) = cache
         ΔX = Optim.minimizer(res)
-        X = cumsum(ΔX) .+ a
+        X = a .+ (b - a) .* cumsum(ΔX)
         nodes_are_feasible(X, a, b, ε, >=) ||
             error("GaussTuran construction failed: optimizer returned infeasible nodes")
         df.f(ΔX)
         weights = A_buffer[ΔX, N]
         check_moment_residuals(ΔX, weights, cache)
-        A = reshape(weights .* weight_scale, n, 2s + 1)
+        A = reshape(weights .* (weight_scale * (b - a)), n, 2s + 1)
         new{T, typeof(res), typeof(df)}(X, A, res, cache, df)
     end
 end
@@ -346,6 +351,7 @@ function Integrals.GaussTuran(
         throw(ArgumentError("X₀ must contain finite interior nodes with all spacings greater than ε"))
     ΔX₀ = diff(X₀)
     pushfirst!(ΔX₀, X₀[1] - a)
+    ΔX₀ ./= width
 
     # Integrate the normalized weighted basis functions.
     settings = merge((; abstol = eps(T), reltol = sqrt(eps(T)), maxiters = 10_000), integration_kwargs)
@@ -355,11 +361,14 @@ function Integrals.GaussTuran(
     maxiters isa Integer && maxiters > 0 ||
         throw(ArgumentError("the moment integration evaluation limit must be a positive integer"))
     quadrature = QuadGKJL()
+    # Keep the interval width out of the integrals and optimizer until the
+    # final weights are formed, so narrow intervals do not erase moments.
+    unit_problem(integrand, j) = IntegralProblem{false}(
+        (t, k) -> integrand(a + width * t, k), (zero(T), one(T)), j)
     function panel_integral(integrand, j)
-        prob = IntegralProblem{false}(integrand, (a, b), j)
-        return solve(prob, quadrature; maxiters = 1).u
+        return solve(unit_problem(integrand, j), quadrature; maxiters = 1).u
     end
-    weight_magnitude = panel_integral((x, _) -> abs(T(w(x))), nothing) / width
+    weight_magnitude = panel_integral((x, _) -> abs(T(w(x))), nothing)
     weight_scale = iszero(weight_magnitude) ? one(T) : weight_magnitude
     N = (2s + 1) * n
     basis_scales = map(1:(N + n)) do j
@@ -377,7 +386,7 @@ function Integrals.GaussTuran(
     normalized_basis(x, j) = scaled_basis(x, j) / scales[j]
     integrand(x, j) = weighted_basis(x, j) / scales[j]
     function integrate(j)
-        prob = IntegralProblem{false}(integrand, (a, b), j)
+        prob = unit_problem(integrand, j)
         res = solve(prob, quadrature; settings...)
         tolerance = max(abstol, reltol * abs(res.u))
         if !(isfinite(res.u) && isfinite(res.resid) && res.resid <= tolerance)
@@ -400,15 +409,16 @@ function Integrals.GaussTuran(
     df = TwiceDifferentiable(func, ΔX₀; autodiff = AutoForwardDiff())
 
     # The constraints on ΔX
-    ΔX_lb = fill(ε, length(ΔX₀))
-    ΔX_ub = fill(width - n * ε, length(ΔX₀))
+    unit_ε = ε / width
+    ΔX_lb = fill(unit_ε, length(ΔX₀))
+    ΔX_ub = fill(1 - n * unit_ε, length(ΔX₀))
 
-    # Defining the variable and constraints nε ≤ ∑ΔX ≤ b - a - ε
+    # Defining the variable and constraints nε/width ≤ ∑ΔX ≤ 1 - ε/width
     sum_variable!(c, ΔX) = (c[1] = sum(ΔX); c)
     sum_jacobian!(J, ΔX) = (J[1, :] .= one(eltype(ΔX)); J)
     sum_hessian!(H, ΔX, λ) = nothing
-    sum_lb = [n * ε]
-    sum_ub = [width - ε]
+    sum_lb = [n * unit_ε]
+    sum_ub = [1 - unit_ε]
     constraints = TwiceDifferentiableConstraints(
         sum_variable!,
         sum_jacobian!,

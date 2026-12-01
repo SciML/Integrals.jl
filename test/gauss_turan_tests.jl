@@ -39,12 +39,23 @@ end
 end
 
 @testset "Runtime power at a tiny offset" begin
-    rule = Integrals.GaussTuran(
-        basis, 0.0, 1.0, 1, 1; optimization_options = Optim.Options(iterations = 0)
-    )
-    @test only(rule.X) == 0.5
-    apply_power(k) = rule(x -> (x - 0.5 + 1e-170)^k)
-    @test apply_power(2) ≈ 1 / 12
+    for s in 1:3
+        @testset "s = $s" begin
+            rule = Integrals.GaussTuran(
+                basis, 0.0, 1.0, 1, s; optimization_options = Optim.Options(iterations = 0)
+            )
+            @test only(rule.X) == 0.5
+            apply_power(k) = rule(x -> (x - 0.5 + 1e-170)^k)
+            @test apply_power(2) ≈ 1 / 12
+        end
+    end
+end
+
+@testset "Two-node derivative rule" begin
+    rule = Integrals.GaussTuran(basis, -1.0, 1.0, 2, 1)
+    for k in 0:7
+        @test rule(x -> x^k) ≈ (1 - (-1)^(k + 1)) / (k + 1) atol = 1e-12
+    end
 end
 
 @testset "Basis row permutation" begin
@@ -95,6 +106,12 @@ end
     end
 end
 
+@testset "Tiny interval" begin
+    rule = Integrals.GaussTuran(basis, 0.0, 1e-200, 1, 0)
+    @test only(rule.X) ≈ 5e-201 rtol = 1e-12
+    @test rule(one) ≈ 1e-200 rtol = 1e-12
+end
+
 @testset "Feasible nodes" begin
     outside_basis(x, j) = j == 1 ? one(x) : (x - 2) * (x - 4 / 9)
     options = Optim.Options(iterations = 0, show_warnings = false)
@@ -140,6 +157,11 @@ end
             rule = Integrals.GaussTuran(monomial, zero(b), b, 1, s)
             for k in 0:(2s + 1)
                 @test rule(x -> x^k) ≈ b^(k + 1) / (k + 1)
+            end
+            if s == max_s
+                node = only(rule.X)
+                apply_power(k) = rule(x -> (x - node + 1e-170)^k)
+                @test apply_power(2) ≈ (node^3 + (b - node)^3) / 3
             end
         end
     end
