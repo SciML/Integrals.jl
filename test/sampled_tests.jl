@@ -1,4 +1,4 @@
-using Integrals, Test
+using Integrals, OffsetArrays, Test, Unitful
 @testset "Sampled Integration" begin
     lb = 0.4
     ub = 1.1
@@ -30,6 +30,72 @@ using Integrals, Test
             end
         end
     end
+
+    # Uniform-grid SimpsonsRule end corrections overlap for n < 8 without small-n weights.
+    @testset "SimpsonsRule small uniform grids" begin
+        for T in (Float64, Float32, BigFloat)
+            for n in 3:10
+                x = range(zero(T), one(T); length = n)
+                xv = collect(x)
+                for y in (ones(T, n), xv .^ 2)
+                    u_range = solve(SampledIntegralProblem(y, x), SimpsonsRule()).u
+                    u_vec = solve(SampledIntegralProblem(y, xv), SimpsonsRule()).u
+                    @test u_range ≈ u_vec
+                end
+                @test solve(SampledIntegralProblem(ones(T, n), x), SimpsonsRule()).u ≈ one(T)
+                @test solve(SampledIntegralProblem(xv .^ 2, x), SimpsonsRule()).u ≈ one(T) / 3
+                @test solve(SampledIntegralProblem(xv .^ 3, x), SimpsonsRule()).u ≈ one(T) / 4
+            end
+        end
+        x = range(0, 1; length = 5)
+        @inferred Integrals.find_weights(x, SimpsonsRule())
+        @test Integrals.find_weights(x, SimpsonsRule()) isa Integrals.SimpsonUniformWeights
+        @test_throws ArgumentError Integrals.find_weights(range(0, 1; length = 2), SimpsonsRule())
+    end
+end
+
+@testset "1-D sampled reduction matches sequential reference sum" begin
+    for N in (8, 100, 1000, 10_000)
+        x = range(0.0, 1.0; length = N)
+        xv = collect(x)
+        y = sin.(x) .+ 0.1 .* collect(x)
+        for (grid, alg) in (
+                (x, TrapezoidalRule()),
+                (xv, TrapezoidalRule()),
+                (x, SimpsonsRule()),
+                (xv, SimpsonsRule()),
+            )
+            cache = init(SampledIntegralProblem(y, grid), alg)
+            w = cache.cacheval
+            ref = w[1] * y[1]
+            @inbounds for i in 2:length(y)
+                ref += w[i] * y[i]
+            end
+            @test solve!(cache).u ≈ ref rtol = 1.0e-12
+        end
+    end
+end
+
+@testset "Sampled integration with dimensional axes" begin
+    data = ones(2, 3)
+    axis = [0.0, 1.0, 2.0]u"m"
+
+    prob = SampledIntegralProblem(data, axis; dim = 2)
+    sol = solve(prob, TrapezoidalRule())
+
+    @test sol.u == [2.0, 2.0]u"m"
+end
+
+@testset "Sampled integration with OffsetArrays" begin
+    x = range(0, 1, length = 5)
+    y = OffsetArray(ones(2, 5), 0:1, 1:5)
+    sol = solve(SampledIntegralProblem(y, x; dim = 2), TrapezoidalRule())
+    @test collect(sol.u) == [1.0, 1.0]
+
+    yv = OffsetArray(ones(5), 0:4)
+    xv = OffsetArray(collect(x), 0:4)
+    solv = solve(SampledIntegralProblem(yv, xv), TrapezoidalRule())
+    @test solv.u == 1.0
 end
 
 @testset "Caching interface" begin
@@ -70,4 +136,29 @@ end
     sol2 = solve!(cache)
 
     @test sol2 == solve(SampledIntegralProblem(y, x, dim = 1), alg)
+
+    @testset "SimpsonsRule cache reuse across n = 8" begin
+        alg = SimpsonsRule()
+        for (n1, n2) in ((5, 11), (11, 5))
+            x1 = range(0, 1; length = n1)
+            cache = init(SampledIntegralProblem(ones(n1), x1), alg)
+            @test solve!(cache).u ≈ 1
+            x2 = range(0, 1; length = n2)
+            cache.x = x2
+            cache.y = ones(n2)
+            @test solve!(cache).u ≈ 1
+            @test solve!(cache).u == solve(SampledIntegralProblem(ones(n2), x2), alg).u
+        end
+    end
+end
+
+@testset "SampledIntegration dim=1 allocations" begin
+    N = 10_000
+    x = range(0.0, 1.0; length = N)
+    Y = rand(N, 4)
+    prob = SampledIntegralProblem(Y, x; dim = 1)
+    alg = TrapezoidalRule()
+    solve(prob, alg)
+    count_allocs(prob, alg) = @allocated solve(prob, alg)
+    @test count_allocs(prob, alg) < 2_000
 end

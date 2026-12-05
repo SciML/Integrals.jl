@@ -1,4 +1,4 @@
-using Integrals, Test, Optim, TaylorDiff, PreallocationTools, ForwardDiff
+using Integrals, Test, ADTypes, Optim, TaylorDiff, PreallocationTools, ForwardDiff
 
 basis(x, j) = j == 1 ? 1.0 : x^(j - 1)
 

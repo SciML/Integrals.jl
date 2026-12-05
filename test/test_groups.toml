@@ -1,0 +1,28 @@
+# Root Integrals.jl test-group matrix, consumed by the reusable
+# grouped-tests.yml@v1 caller (.github/workflows/CI.yml). Each group runs on
+# every Julia version it lists; runtests.jl dispatches on GROUP.
+
+[Core]
+versions = ["lts", "1", "pre"]
+
+# AD tests crash with SIGSEGV on Julia 1.12+ (Zygote/Mooncake issue), so only
+# the LTS channel is exercised.
+
+["Core 32-bit"]
+group = "Core"
+versions = ["1"]
+os = ["ubuntu-latest"]
+arch = "x86"
+
+[AD]
+versions = ["lts"]
+
+# Batched AD cases (BatchIntegralFunction oop/iip). Same LTS-only constraint as AD
+# (SIGSEGV on Julia 1.12+ via Zygote/Mooncake).
+[ADBatch]
+versions = ["lts"]
+
+# Aqua + ExplicitImports + JET, isolated in test/qa/Project.toml. JET is not
+# compatible with the prerelease channel.
+[QA]
+versions = ["lts", "1"]

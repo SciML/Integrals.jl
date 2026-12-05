@@ -1,12 +1,33 @@
+"""
+    TrapezoidalUniformWeights{T} <: UniformWeights
+
+Quadrature weights for the trapezoidal rule with uniformly spaced points.
+
+# Fields
+
+  - `n::Int`: Number of points
+  - `h::T`: Step size between points
+"""
 struct TrapezoidalUniformWeights{T} <: UniformWeights
     n::Int
     h::T
 end
 
-@inline Base.getindex(w::TrapezoidalUniformWeights, i) = ifelse((i == 1) || (i == w.n),
+@inline Base.getindex(w::TrapezoidalUniformWeights, i) = ifelse(
+    (i == 1) || (i == w.n),
     w.h / 2,
-    w.h)
+    w.h
+)
 
+"""
+    TrapezoidalNonuniformWeights{X <: AbstractArray} <: NonuniformWeights
+
+Quadrature weights for the trapezoidal rule with non-uniformly spaced points.
+
+# Fields
+
+  - `x::X`: Array of sampling points
+"""
 struct TrapezoidalNonuniformWeights{X <: AbstractArray} <: NonuniformWeights
     x::X
 end

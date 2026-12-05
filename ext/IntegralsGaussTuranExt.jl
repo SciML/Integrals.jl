@@ -1,20 +1,12 @@
 
 module IntegralsGaussTuranExt
-using Integrals
+using Integrals: Integrals, IntegralProblem, QuadGKJL, solve
 using LinearAlgebra: ColumnNorm, qr!
-if isdefined(Base, :get_extension)
-    using ADTypes: AutoForwardDiff
-    import ForwardDiff
-    using Optim
-    using TaylorDiff
-    using PreallocationTools
-else
-    using ..ADTypes: AutoForwardDiff
-    import ..ForwardDiff
-    using ..Optim
-    using ..TaylorDiff
-    using ..PreallocationTools
-end
+using ADTypes: AutoForwardDiff
+import ForwardDiff
+using Optim: Optim, IPNewton, TwiceDifferentiable, TwiceDifferentiableConstraints
+using TaylorDiff: TaylorDiff, TaylorScalar, derivatives
+using PreallocationTools: LazyBufferCache
 
 ########################################################
 ## Computing Gauss-Turán quadrature rules

@@ -1,24 +1,35 @@
 module IntegralsCubatureExt
 
-using Integrals, Cubature
+using Integrals
+using Cubature: Cubature
 
-using Integrals: scale_x, scale_x!, CubatureJLh, CubatureJLp, AbstractCubatureJLAlgorithm
+using Integrals: CubatureJLh, AbstractCubatureJLAlgorithm
+using SciMLLogging: @SciMLMessage
 
-function Integrals.__solvebp_call(prob::IntegralProblem,
+function Integrals.__solvebp_call(
+        prob::IntegralProblem,
         alg::AbstractCubatureJLAlgorithm,
         sensealg, domain, p;
-        reltol = 1e-8, abstol = 1e-8,
-        maxiters = typemax(Int))
+        reltol = 1.0e-8, abstol = 0.0,
+        maxiters = typemax(Int),
+        verbose = Integrals.DEFAULT_VERBOSE
+    )
     lb, ub = domain
     mid = (lb + ub) / 2
+
+    @SciMLMessage(
+        lazy"$(typeof(alg).name.name): starting $(mid isa Number ? \"1D\" : \"multi-dimensional\") integration with reltol=$reltol, abstol=$abstol",
+        verbose, :algorithm_selection
+    )
 
     # we get to pick fdim or not based on the IntegralFunction and its output dimensions
     f = prob.f
     prototype = Integrals.get_prototype(prob)
 
-    @assert eltype(prototype)<:Real "Cubature.jl is only compatible with real-valued integrands"
+    @assert eltype(prototype) <: Real "Cubature.jl is only compatible with real-valued integrands"
 
     if f isa BatchIntegralFunction
+        @SciMLMessage("Using batch evaluation mode", verbose, :batch_mode)
         if prototype isa AbstractVector # this branch could be omitted since the following one should work similarly
             if isinplace(f)
                 # dx is a Vector, but we provide the integrand a vector of the same type as
@@ -35,23 +46,35 @@ function Integrals.__solvebp_call(prob::IntegralProblem,
             end
             if mid isa Number
                 if alg isa CubatureJLh
-                    val, err = Cubature.hquadrature_v(_f, lb, ub;
+                    val,
+                        err = Cubature.hquadrature_v(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 else
-                    val, err = Cubature.pquadrature_v(_f, lb, ub;
+                    val,
+                        err = Cubature.pquadrature_v(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 end
             else
                 if alg isa CubatureJLh
-                    val, err = Cubature.hcubature_v(_f, lb, ub;
+                    val,
+                        err = Cubature.hcubature_v(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 else
-                    val, err = Cubature.pcubature_v(_f, lb, ub;
+                    val,
+                        err = Cubature.pcubature_v(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 end
             end
         elseif prototype isa AbstractArray
@@ -73,23 +96,35 @@ function Integrals.__solvebp_call(prob::IntegralProblem,
             end
             if mid isa Number
                 if alg isa CubatureJLh
-                    val_, err = Cubature.hquadrature_v(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.hquadrature_v(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 else
-                    val_, err = Cubature.pquadrature_v(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.pquadrature_v(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 end
             else
                 if alg isa CubatureJLh
-                    val_, err = Cubature.hcubature_v(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.hcubature_v(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 else
-                    val_, err = Cubature.pcubature_v(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.pcubature_v(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 end
             end
             val = reshape(val_, fsize...)
@@ -102,23 +137,35 @@ function Integrals.__solvebp_call(prob::IntegralProblem,
             _f = u -> f(u, p)
             if lb isa Number
                 if alg isa CubatureJLh
-                    val, err = Cubature.hquadrature(_f, lb, ub;
+                    val,
+                        err = Cubature.hquadrature(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 else
-                    val, err = Cubature.pquadrature(_f, lb, ub;
+                    val,
+                        err = Cubature.pquadrature(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 end
             else
                 if alg isa CubatureJLh
-                    val, err = Cubature.hcubature(_f, lb, ub;
+                    val,
+                        err = Cubature.hcubature(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 else
-                    val, err = Cubature.pcubature(_f, lb, ub;
+                    val,
+                        err = Cubature.pcubature(
+                        _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters)
+                        maxevals = maxiters
+                    )
                 end
             end
         elseif prototype isa AbstractArray
@@ -133,23 +180,35 @@ function Integrals.__solvebp_call(prob::IntegralProblem,
             end
             if mid isa Number
                 if alg isa CubatureJLh
-                    val_, err = Cubature.hquadrature(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.hquadrature(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 else
-                    val_, err = Cubature.pquadrature(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.pquadrature(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 end
             else
                 if alg isa CubatureJLh
-                    val_, err = Cubature.hcubature(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.hcubature(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 else
-                    val_, err = Cubature.pcubature(fdim, _f, lb, ub;
+                    val_,
+                        err = Cubature.pcubature(
+                        fdim, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
-                        maxevals = maxiters, error_norm = alg.error_norm)
+                        maxevals = maxiters, error_norm = alg.error_norm
+                    )
                 end
             end
             val = reshape(val_, fsize)
@@ -157,7 +216,13 @@ function Integrals.__solvebp_call(prob::IntegralProblem,
             error("IntegralFunctions must be scalars or arrays for Cubature.jl")
         end
     end
-    SciMLBase.build_solution(prob, alg, val, err, retcode = ReturnCode.Success)
+
+    @SciMLMessage(
+        lazy"$(typeof(alg).name.name) converged: val=$val, err=$err",
+        verbose, :convergence_result
+    )
+
+    return SciMLBase.build_solution(prob, alg, val, err, retcode = ReturnCode.Success)
 end
 
 end
