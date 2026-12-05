@@ -1,4 +1,3 @@
-
 module IntegralsGaussTuranExt
 using Integrals: Integrals, IntegralProblem, QuadGKJL, solve
 using LinearAlgebra: ColumnNorm, qr!
@@ -15,7 +14,7 @@ using PreallocationTools: LazyBufferCache
 const MAX_GAUSS_TURAN_S = Sys.WORD_SIZE == 64 ? 10 : 6
 
 function DEFAULT_w(x::T)::T where {T}
-    one(T)
+    return one(T)
 end
 
 """
@@ -42,8 +41,8 @@ struct GaussTuranCache{T}
             ε::T,
             rhs::Vector{T},
             weight_scale::T
-    ) where {T}
-        new{T}(
+        ) where {T}
+        return new{T}(
             n,
             s,
             N,
@@ -65,7 +64,7 @@ primal_value(x::ForwardDiff.Dual) = primal_value(ForwardDiff.value(x))
 finite_derivative(x) = isfinite(x)
 function finite_derivative(x::ForwardDiff.Dual)
     return finite_derivative(ForwardDiff.value(x)) &&
-           all(finite_derivative, ForwardDiff.partials(x))
+        all(finite_derivative, ForwardDiff.partials(x))
 end
 
 # Mark only our Taylor coefficients so integer powers can use multiplication
@@ -90,11 +89,15 @@ function taylor_derivatives(f, x, order::Val{P}) where {P}
     series = TaylorScalar{P}(derivatives(f, seed, one(seed), order))
     terms = (
         untag_coefficient(TaylorDiff.value(series)),
-        ntuple(i -> untag_coefficient(TaylorDiff.extract_derivative(series, Val(i))), order)...
+        ntuple(i -> untag_coefficient(TaylorDiff.extract_derivative(series, Val(i))), order)...,
     )
     all(finite_derivative, terms) ||
-        throw(DomainError(primal_value(x),
-            "GaussTuran requires finite function values and derivatives at its nodes"))
+        throw(
+        DomainError(
+            primal_value(x),
+            "GaussTuran requires finite function values and derivatives at its nodes"
+        )
+    )
     return terms
 end
 
@@ -111,7 +114,7 @@ function GaussTuranLoss!(f, ΔX, cache::GaussTuranCache{T}) where {T}
         rhs,
         M_buffer,
         A_buffer,
-        X_buffer
+        X_buffer,
     ) = cache
     M = M_buffer[ΔX, (length(rhs), N)]
     A = A_buffer[ΔX, N]
@@ -175,6 +178,22 @@ function nodes_are_feasible(nodes, a, b, ε, spacing_ok)
     return spacing_ok(b - previous, ε)
 end
 
+function restore_weights(weights, weight_scale, width)
+    weight_fraction, weight_exponent = frexp(weight_scale)
+    width_fraction, width_exponent = frexp(width)
+    # Combine the exponents separately so only the final coefficient can overflow.
+    return map(weights) do weight
+        fraction, exponent = frexp(weight)
+        restored = ldexp(
+            fraction * weight_fraction * width_fraction,
+            exponent + weight_exponent + width_exponent
+        )
+        isfinite(restored) ||
+            error("GaussTuran construction failed: restored quadrature weight is not finite")
+        return restored
+    end
+end
+
 """
     Callable result object of the Gauss-Turán quadrature rule
     computation algorithm.
@@ -195,8 +214,8 @@ struct GaussTuranResult{T, RType, dfType}
         df.f(ΔX)
         weights = A_buffer[ΔX, N]
         check_moment_residuals(ΔX, weights, cache)
-        A = reshape(weights .* (weight_scale * (b - a)), n, 2s + 1)
-        new{T, typeof(res), typeof(df)}(X, A, res, cache, df)
+        A = reshape(restore_weights(weights, weight_scale, b - a), n, 2s + 1)
+        return new{T, typeof(res), typeof(df)}(X, A, res, cache, df)
     end
 end
 
@@ -217,13 +236,14 @@ function (I::GaussTuranResult{T} where {T})(integrand)
             out += A[i, m] * deriv
         end
     end
-    out
+    return out
 end
 
 function gauss_turan_options(::Type{T}, options::Optim.Options) where {T}
     # Optim 1 lacks the copy constructor with keyword overrides.
     settings = (;
-        (name => getproperty(options, name) for name in propertynames(options))...)
+        (name => getproperty(options, name) for name in propertynames(options))...,
+    )
     return Optim.Options(
         ;
         settings...,
@@ -318,7 +338,7 @@ function Integrals.GaussTuran(
         X₀ = nothing,
         integration_kwargs::NamedTuple = (;),
         optimization_options::Union{Nothing, Optim.Options} = nothing
-) where {T <: AbstractFloat}
+    ) where {T <: AbstractFloat}
     T in (Float32, Float64, BigFloat) ||
         throw(ArgumentError("GaussTuran endpoints must be Float32, Float64, or BigFloat"))
     n isa Integer && n > 0 || throw(ArgumentError("n must be a positive integer"))
@@ -328,7 +348,7 @@ function Integrals.GaussTuran(
     width = b - a
     isfinite(width) && width > 0 ||
         throw(ArgumentError("GaussTuran requires a finite interval with a < b"))
-    ε = T(isnothing(ε) ? 1e-3 * width / (n + 1) : ε)
+    ε = T(isnothing(ε) ? 1.0e-3 * width / (n + 1) : ε)
     0 < ε < width / (n + 1) ||
         throw(ArgumentError("ε must be positive and less than (b - a) / (n + 1)"))
 
@@ -356,7 +376,8 @@ function Integrals.GaussTuran(
     # Keep the interval width out of the integrals and optimizer until the
     # final weights are formed, so narrow intervals do not erase moments.
     unit_problem(integrand, j) = IntegralProblem{false}(
-        (t, k) -> integrand(a + width * t, k), (zero(T), one(T)), j)
+        (t, k) -> integrand(a + width * t, k), (zero(T), one(T)), j
+    )
     function panel_integral(integrand, j)
         return solve(unit_problem(integrand, j), quadrature; maxiters = 1).u
     end
@@ -428,7 +449,7 @@ function Integrals.GaussTuran(
     options = gauss_turan_options(T, optimization_options)
     res = Optim.optimize(df, constraints, ΔX₀, IPNewton(), options)
 
-    GaussTuranResult(res, cache, df)
+    return GaussTuranResult(res, cache, df)
 end
 
 end # module IntegralsGaussTuranExt
