@@ -43,10 +43,6 @@ Base.size(w::NonuniformWeights) = (length(w),)
 _eachslice(data::AbstractArray; dims = ndims(data)) = eachslice(data; dims = dims)
 _eachslice(data::AbstractArray{T, 1}; dims = ndims(data)) where {T} = data
 
-# these can be removed when the Val(dim) is removed from SciMLBase
-dimension(::Val{D}) where {D} = D
-dimension(D::Int) = D
-
 # Specialized evalrule for 1D arrays (Vector) - returns scalar
 function evalrule(data::AbstractVector, weights, dim)
     # Only use fast indexing path when scalar indexing is efficient (e.g., not on GPU arrays)
@@ -146,7 +142,7 @@ function __solvebp_call(
         alg::SciMLBase.AbstractIntegralAlgorithm;
         kwargs...
     )
-    dim = dimension(cache.dim)
+    dim = cache.dim
     err = nothing
     data = cache.y
     grid = cache.x
