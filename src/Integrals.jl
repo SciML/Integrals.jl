@@ -427,13 +427,8 @@ function __solvebp_call(
     end
     if f isa BatchIntegralFunction
         @SciMLMessage("Using batch Monte Carlo sampling", cache.verbosity, :batch_mode)
-        # MonteCarloIntegration v0.0.x passes points as rows of a matrix
-        # MonteCarloIntegration v0.1 passes batches as a vector of views of
-        # a matrix with points as columns of a matrix
-        # see https://github.com/ranjanan/MonteCarloIntegration.jl/issues/16
-        # This is an ugly hack that is compatible with both
         wrangle = x -> begin
-            xx = eltype(x) <: SubArray ? parent(first(x)) : x'
+            xx = parent(first(x))
             mid isa Number ? vec(xx) : xx
         end
         if isinplace(prob)
@@ -492,9 +487,7 @@ function __solvebp_call(
         maxiter = maxiters, nbins = alg.nbins, debug = alg.debug,
         ncalls = ncalls, batch = prob.f isa BatchIntegralFunction
     )
-    val, err,
-        chi = out isa Tuple ? out :
-        (out.integral_estimate, out.standard_deviation, out.chi_squared_average)
+    val, err, chi = out.integral_estimate, out.standard_deviation, out.chi_squared_average
     @SciMLMessage(lazy"VEGAS converged: val=$val, err=$err, χ²=$chi", cache.verbosity, :convergence_result)
     return SciMLBase.build_solution(prob, alg, val, err, chi = chi, retcode = ReturnCode.Success)
 end
