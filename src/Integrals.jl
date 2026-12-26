@@ -28,6 +28,8 @@ include("sampled.jl")
 include("trapezoidal.jl")
 include("simpsons.jl")
 
+function GaussTuran end
+
 """
     QuadSensitivityAlg
 
