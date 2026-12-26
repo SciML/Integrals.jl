@@ -239,6 +239,37 @@ function get_prototype(prob::IntegralProblem)
     end
 end
 
+# An out-of-place integrand may return any array type, but when an `integrand_prototype`
+# is given the returned value has to agree with it about being an array or a scalar: a
+# scalar returned for an array-valued prototype silently loses the array structure of the
+# integral (issue #249). The `y isa P` test is resolved at compile time when the integrand
+# is type stable, so it costs nothing in that case.
+@inline function _check_integrand_output(y, proto::P) where {P}
+    y isa P && return y
+    return _integrand_output_mismatch(y, proto)
+end
+
+@noinline function _integrand_output_mismatch(y, proto)
+    if proto isa AbstractArray && y isa Number
+        throw(
+            ArgumentError(
+                "The integrand returned a scalar ($(typeof(y))) but `integrand_prototype` " *
+                    "is an array of size $(size(proto)). An out-of-place integrand for an " *
+                    "array-valued integral has to return an array of that shape; use an " *
+                    "in-place integrand if the output has to be written into a buffer."
+            )
+        )
+    elseif proto isa Number && y isa AbstractArray
+        throw(
+            ArgumentError(
+                "The integrand returned an array ($(typeof(y))) but `integrand_prototype` " *
+                    "is the scalar $(typeof(proto))."
+            )
+        )
+    end
+    return y
+end
+
 function init_cacheval(alg::QuadGKJL, prob::IntegralProblem)
     alg.buffer === nothing && return
     lb, ub = map(first, prob.domain)
@@ -327,7 +358,8 @@ function __solvebp_call(
             )
         else
             @SciMLMessage("Using out-of-place evaluation", cache.verbosity, :batch_mode)
-            _f = u -> f(u, p)
+            proto = f.integrand_prototype
+            _f = u -> _check_integrand_output(f(u, p), proto)
             val,
                 err = quadgk(
                 _f, lb, ub, segbuf = cache.cacheval, maxevals = maxiters,
@@ -381,8 +413,8 @@ function __solvebp_call(
             u -> (y = similar(prototype); f(y, u, p); y)
         end
     else
-        _f = let f = f.f
-            u -> f(u, p)
+        _f = let g = f.f, proto = f.integrand_prototype
+            u -> _check_integrand_output(g(u, p), proto)
         end
     end
 
