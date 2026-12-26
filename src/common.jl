@@ -421,7 +421,7 @@ function build_problem(cache::SampledIntegralCache)
     return SampledIntegralProblem(
         cache.y,
         cache.x;
-        dim = dimension(cache.dim),
+        dim = cache.dim,
         cache.prob_kwargs...
     )
 end
