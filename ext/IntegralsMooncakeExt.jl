@@ -10,7 +10,7 @@ batch_unwrap(x::AbstractArray) = dropdims(x; dims = ndims(x))
 
 @zero_derivative MinimalCtx Tuple{typeof(QuadGK.quadgk), Vararg}
 @zero_derivative MinimalCtx Tuple{typeof(QuadGK.cachedrule), Any, Integer}
-@zero_derivative MinimalCtx Tuple{typeof(Integrals.checkkwargs), Vararg}
+@zero_derivative MinimalCtx Tuple{typeof(Integrals.checkkwargs), Any}
 @zero_derivative MinimalCtx Tuple{typeof(Integrals.isinplace), Vararg}
 @zero_derivative MinimalCtx Tuple{
     typeof(Integrals.init_cacheval),

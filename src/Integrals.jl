@@ -172,9 +172,9 @@ function Base.showerror(io::IO, e::CommonKwargError)
     printstyled(io, unrecognized; bold = true, color = :red)
     return print(io, "\n\n")
 end
-function checkkwargs(kwargs...)
-    if any(x -> x.first ∉ allowedkeywords, kwargs)
-        throw(CommonKwargError(kwargs))
+function checkkwargs(kwargs)
+    if any(key -> key ∉ allowedkeywords, keys(kwargs))
+        throw(CommonKwargError(Tuple(kwargs)))
     end
     return nothing
 end

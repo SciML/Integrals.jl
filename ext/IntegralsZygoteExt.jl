@@ -6,7 +6,7 @@ using ZygoteRules: ZygoteRules, @adjoint, literal_getproperty
 import ChainRulesCore
 import ChainRulesCore: Tangent, NoTangent, ProjectTo
 
-ChainRulesCore.@non_differentiable Integrals.checkkwargs(kwargs...)
+ChainRulesCore.@non_differentiable Integrals.checkkwargs(kwargs)
 ChainRulesCore.@non_differentiable Integrals.isinplace(f, args...)    # fixes #99
 ChainRulesCore.@non_differentiable Integrals.init_cacheval(alg, prob)
 ChainRulesCore.@non_differentiable Integrals.substitute_f(args...) # use ∂f/∂p instead

@@ -86,7 +86,7 @@ function SciMLBase.init(
     ) where {iip}
     kwargs = pairs((; prob.kwargs..., kws...))
 
-    checkkwargs(kwargs...)
+    checkkwargs(kwargs)
     verb_spec = _process_verbose_param(verbose)
 
     do_inf_transformation === nothing ||
@@ -161,7 +161,7 @@ end
 
 # Throw error if alg is not provided, as defaults are not implemented.
 function SciMLBase.solve(::IntegralProblem; kwargs...)
-    checkkwargs(kwargs...)
+    checkkwargs(kwargs)
     throw(
         ArgumentError(
             """
