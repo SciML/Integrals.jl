@@ -76,6 +76,16 @@ end
     end
 end
 
+@testset "SimpsonsRule uniform 1-D is exact for cubics" begin
+    for T in (Float32, Float64, ComplexF64, BigFloat), n in (8, 9, 12, 101, 1000)
+        x = range(real(T)(0), real(T)(2); length = n)
+        y = T[t^3 for t in x]
+        sol = @inferred solve(SampledIntegralProblem(y, x), SimpsonsRule())
+        @test sol.u ≈ T(4) rtol = 100 * eps(real(T))
+        @test sol.u isa T
+    end
+end
+
 @testset "Sampled integration with dimensional axes" begin
     data = ones(2, 3)
     axis = [0.0, 1.0, 2.0]u"m"
