@@ -97,6 +97,33 @@ end
     @test solve(SampledIntegralProblem(y, x), alg).u == 4.0f0
 end
 
+@testset "SimpsonsRule uniform 1-D keeps the accumulator range and precision" begin
+    alg = SimpsonsRule()
+    cases = (
+        (
+            [zeros(Float16, 4); ones(Float16, 65_536); zeros(Float16, 4)],
+            0:65_543, 65_536.0,
+        ),
+        (
+            Float32[48, 0, 0, 0, -17, 2.0f0^-25, 0, 0, 0, 0],
+            range(0.0f0; step = 1.0f0, length = 10), 2.0f0^-25,
+        ),
+    )
+    for (y, x, expected) in cases
+        @test only(solve(SampledIntegralProblem(reshape(y, 1, :), x), alg).u) == expected
+        @test solve(SampledIntegralProblem(y, x), alg).u == expected
+    end
+end
+
+@testset "SimpsonsRule uniform 1-D solve! does not allocate" begin
+    x = range(0.0, 1.0; length = 101)
+    cache = init(SampledIntegralProblem(x .^ 2, x), SimpsonsRule())
+    solve!(cache)
+    count_allocs(cache) = @allocated solve!(cache)
+    count_allocs(cache)
+    @test count_allocs(cache) == 0
+end
+
 @testset "Sampled integration with dimensional axes" begin
     data = ones(2, 3)
     axis = [0.0, 1.0, 2.0]u"m"
