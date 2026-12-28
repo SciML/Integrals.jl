@@ -54,15 +54,14 @@ function evalrule(data::AbstractVector, weights, dim)
             @inbounds @simd for i in 2:n
                 out += weights[i] * data[i]
             end
-        elseif weights isa SimpsonUniformWeights && n == weights.n && n >= 8
+        elseif weights isa SimpsonUniformWeights && n == weights.n && n > 8
             h = weights.h
             @inbounds for i in 2:4
                 out += weights[i] * data[i]
             end
-            # interior weights all equal `h`; no branch per point, so this vectorizes
-            @inbounds @simd for i in 5:(n - 4)
-                out += h * data[i]
-            end
+            # interior weights all equal `h`. Pairwise `sum` vectorizes within blocks while
+            # keeping partial sums small; a flat `@simd` loop can cancel signed data badly.
+            out += sum(x -> h * x, @view(data[5:(n - 4)]))
             @inbounds for i in (n - 3):n
                 out += weights[i] * data[i]
             end

@@ -86,6 +86,17 @@ end
     end
 end
 
+# Signed periodic signal whose small net area is lost if long partial sums are formed
+@testset "SimpsonsRule uniform 1-D preserves cancelling sums" begin
+    d = 2.0f0^-14
+    cycle = Float32[0, 0.5, 1, 0.5, 0, -0.5, -1 + d, -0.5]
+    y = [zeros(Float32, 4); repeat(cycle, 2^16); zeros(Float32, 4)]
+    x = range(0.0f0; step = 1.0f0, length = length(y))
+    alg = SimpsonsRule()
+    @test only(solve(SampledIntegralProblem(reshape(y, 1, :), x), alg).u) == 4.0f0
+    @test solve(SampledIntegralProblem(y, x), alg).u == 4.0f0
+end
+
 @testset "Sampled integration with dimensional axes" begin
     data = ones(2, 3)
     axis = [0.0, 1.0, 2.0]u"m"
