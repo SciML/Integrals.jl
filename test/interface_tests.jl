@@ -416,6 +416,8 @@ end
         relztol = 1.0e-3,
         abstol = 1.0e-3
     )
+    @test_throws Integrals.CommonKwargError solve(prob; relztol = 1.0e-3)
+    @test_throws ArgumentError solve(prob; reltol = 1.0e-3)
 end
 
 @testset "Caching interface" begin
