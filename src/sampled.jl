@@ -54,6 +54,19 @@ function evalrule(data::AbstractVector, weights, dim)
             @inbounds @simd for i in 2:n
                 out += weights[i] * data[i]
             end
+        elseif weights isa SimpsonUniformWeights && n == weights.n && n >= 8
+            h = weights.h
+            @inbounds for i in 2:4
+                out += weights[i] * data[i]
+            end
+            # interior weights all equal `h`; accumulate in sample order into `out`, as a
+            # separate subtotal (`sum`, `@simd`) can overflow or lose cancelling terms
+            @inbounds for i in 5:(n - 4)
+                out += h * data[i]
+            end
+            @inbounds for i in (n - 3):n
+                out += weights[i] * data[i]
+            end
         else
             @inbounds for i in 2:n
                 out += weights[i] * data[i]

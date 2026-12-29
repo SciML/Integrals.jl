@@ -76,6 +76,54 @@ end
     end
 end
 
+@testset "SimpsonsRule uniform 1-D is exact for cubics" begin
+    for T in (Float32, Float64, ComplexF64, BigFloat), n in (8, 9, 12, 101, 1000)
+        x = range(real(T)(0), real(T)(2); length = n)
+        y = T[t^3 for t in x]
+        sol = @inferred solve(SampledIntegralProblem(y, x), SimpsonsRule())
+        @test sol.u ≈ T(4) rtol = 100 * eps(real(T))
+        @test sol.u isa T
+    end
+end
+
+# Signed periodic signal whose small net area is lost if long partial sums are formed
+@testset "SimpsonsRule uniform 1-D preserves cancelling sums" begin
+    d = 2.0f0^-14
+    cycle = Float32[0, 0.5, 1, 0.5, 0, -0.5, -1 + d, -0.5]
+    y = [zeros(Float32, 4); repeat(cycle, 2^16); zeros(Float32, 4)]
+    x = range(0.0f0; step = 1.0f0, length = length(y))
+    alg = SimpsonsRule()
+    @test only(solve(SampledIntegralProblem(reshape(y, 1, :), x), alg).u) == 4.0f0
+    @test solve(SampledIntegralProblem(y, x), alg).u == 4.0f0
+end
+
+@testset "SimpsonsRule uniform 1-D keeps the accumulator range and precision" begin
+    alg = SimpsonsRule()
+    cases = (
+        (
+            [zeros(Float16, 4); ones(Float16, 65_536); zeros(Float16, 4)],
+            0:65_543, 65_536.0,
+        ),
+        (
+            Float32[48, 0, 0, 0, -17, 2.0f0^-25, 0, 0, 0, 0],
+            range(0.0f0; step = 1.0f0, length = 10), 2.0f0^-25,
+        ),
+    )
+    for (y, x, expected) in cases
+        @test only(solve(SampledIntegralProblem(reshape(y, 1, :), x), alg).u) == expected
+        @test solve(SampledIntegralProblem(y, x), alg).u == expected
+    end
+end
+
+@testset "SimpsonsRule uniform 1-D solve! does not allocate" begin
+    x = range(0.0, 1.0; length = 101)
+    cache = init(SampledIntegralProblem(x .^ 2, x), SimpsonsRule())
+    solve!(cache)
+    count_allocs(cache) = @allocated solve!(cache)
+    count_allocs(cache)
+    @test count_allocs(cache) == 0
+end
+
 @testset "Sampled integration with dimensional axes" begin
     data = ones(2, 3)
     axis = [0.0, 1.0, 2.0]u"m"

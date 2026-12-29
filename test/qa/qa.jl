@@ -122,6 +122,14 @@ run_qa(
         @test length(JET.get_reports(rep)) == 0
     end
 
+    @testset "SampledIntegralProblem with SimpsonsRule solve! on uniform vector" begin
+        x = range(0, 1, length = 101)
+        cache = init(SampledIntegralProblem(x .^ 2, x), SimpsonsRule())
+        solve!(cache)
+        rep = @report_opt target_modules = (Integrals,) solve!(cache)
+        @test length(JET.get_reports(rep)) == 0
+    end
+
     @testset "Infinite bounds transformation" begin
         f = (x, p) -> exp(-x^2)
         prob = IntegralProblem(f, (0.0, Inf))
