@@ -500,7 +500,7 @@ version = "0.4.27"
 deps = ["ArrayInterface", "CommonSolve", "HCubature", "LinearAlgebra", "MonteCarloIntegration", "PrecompileTools", "QuadGK", "Random", "Reexport", "SciMLBase", "SciMLLogging"]
 path = "/home/runner/_work/Integrals.jl/Integrals.jl"
 uuid = "de52edbc-65ea-441a-8357-d3a637375a31"
-version = "5.6.3"
+version = "5.6.4"
 
     [deps.Integrals.extensions]
     IntegralsArblibExt = "Arblib"
