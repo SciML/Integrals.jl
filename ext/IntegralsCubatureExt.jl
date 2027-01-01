@@ -170,7 +170,8 @@ function Integrals.__solvebp_call(
             end
         elseif prototype isa AbstractArray
             fsize = size(prototype)
-            fdim = length(prototype)
+            # Keep the fdim captured by batched callbacks in a separate binding.
+            nout = length(prototype)
             if isinplace(prob)
                 _f = let y = similar(prototype)
                     (u, v) -> (f(y, u, p); v .= vec(y))
@@ -182,14 +183,14 @@ function Integrals.__solvebp_call(
                 if alg isa CubatureJLh
                     val_,
                         err = Cubature.hquadrature(
-                        fdim, _f, lb, ub;
+                        nout, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
                         maxevals = maxiters, error_norm = alg.error_norm
                     )
                 else
                     val_,
                         err = Cubature.pquadrature(
-                        fdim, _f, lb, ub;
+                        nout, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
                         maxevals = maxiters, error_norm = alg.error_norm
                     )
@@ -198,14 +199,14 @@ function Integrals.__solvebp_call(
                 if alg isa CubatureJLh
                     val_,
                         err = Cubature.hcubature(
-                        fdim, _f, lb, ub;
+                        nout, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
                         maxevals = maxiters, error_norm = alg.error_norm
                     )
                 else
                     val_,
                         err = Cubature.pcubature(
-                        fdim, _f, lb, ub;
+                        nout, _f, lb, ub;
                         reltol = reltol, abstol = abstol,
                         maxevals = maxiters, error_norm = alg.error_norm
                     )
